@@ -1,0 +1,129 @@
+# Manifest schema (`gold/manifest.json`)
+
+The manifest is a JSON file that every script walks: `a11y` visits each page in each role, `tests` finds its fixtures here, `diff` compares pages and endpoints, `bombadil` navigates only pages listed here. An entry that is wrong produces a false finding; an entry that is invented is forbidden by `../SKILL.md`. Comments are not valid JSON: the `//` notes below explain the fields and are never written into the file.
+
+Every page and endpoint must be cited in `gold/DISCOVERY.md` with a `file:line`.
+
+## Top-level keys
+
+| Key | Required | Meaning |
+|---|---|---|
+| `version` | yes | Always `1`. |
+| `settings` | yes | All configuration (below). There is no separate config file. |
+| `roles` | no | How to be signed in. |
+| `pages` | yes | Navigable URLs. |
+| `endpoints` | no | HTTP endpoints `diff` calls with GET. |
+| `experiments` | no | A/B and A/B/C experiments; each variant is tested for parity. |
+
+## Settings (`settings`)
+
+| Key | Meaning |
+|---|---|
+| `app` | Product name and framework, copied from discovery. |
+| `ports` | `{ dev, staging }` ports or URLs the scripts may target. |
+| `baseline` | Directory of the approved baseline (`gold/baseline/`). |
+| `browser` | `{ "binary": "agent-browser" }`: the only driver. agent-browser >= 0.44.0; its npm launcher needs Node >= 22. |
+| `capture` | `{ viewports, dismiss, settleMs }` for screenshots. Default viewports: mobile 390×844, tablet 1024×768, desktop 1440×900 (a project may override them; WCAG 1.4.10 Reflow is checked at 320 regardless). |
+| `perf` | `{ "lcp": 2500, "cls": 0.1, "ttfb": 800, "fcp": 1800, "regressionRatio": 1.25 }`: budgets in ms (CLS unitless). |
+| `vision` | `{ "primary": { "provider": "pi", "model": "zai/glm-5.4", "command": null, "timeoutMs": 120000 } }`: the `eye` script's reviewer. `command` is `null` (use the built-in `pi` call) or a program that replaces it. |
+| `slop` | `{ "include": ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"], "exclude": ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"], "tokensFile": null, "allowEmoji": false, "extraPlaceholders": [], "rules": {} }`. `rules` maps a lint rule id (`slop.glow`, `a11y.img-alt`) to `"off"`, `"warn"` or `"error"`. `tokensFile` (path to the design tokens) enables `slop.raw-color`. `*.test.*`, `*.spec.*` and `*.stories.*` files are never linted. The severity threshold is not a setting: it is the `--fail-on error|warn` flag of `check.mjs`. |
+| `openapi` | Path to the OpenAPI file, if any. |
+| `tests` | `{ "unitCommand", "playwrightCommand" }`: the project's own runners. Either may be `null`: that check is skipped with a reason. Playwright is never a goldberry dependency. |
+| `bombadil` | `{ "enabled": false, "timeLimit": "5m", "spec": "gold/properties.ts", "args": [] }`: property-based testing, full level only (linux-x64/arm64 and Apple Silicon). |
+| `safeHosts` | Hosts to which non-GET requests may go. Empty by default. |
+| `protected` | Globs only CODEOWNERS may change (default: `gold/tests/**`, `gold/unit/**`, `gold/ACCEPTANCE.md`, `gold/STANDARD.md`, `gold/DESIGN.md`, `gold/copy.md`, `gold/manifest.json`, `gold/properties.ts`, `gold/baselines/a11y-known.json`). |
+| `attempts` | `{ "max": 2 }`: the stop-loss (P4). Attempts are counted per finding fingerprint and reset by themselves when the finding stops failing; `check.mjs --reset-attempts` or `frame.mjs --reset` clears all of them. |
+| `phase` | `{ "enabled": false, "skillDir": null, "baseline": "phase-baseline.json", "paths": ["src"] }`: the optional source scan for animation and rendering work (vercel-labs/phase). Findings `phase.<signal>` (new critical = error, new high = warn); `phase.not-installed` is an error when requested with `--only phase`, otherwise skipped with a reason; `phase.failed` means the scan itself crashed. |
+
+## Roles
+
+```json
+"roles": [
+  { "id": "admin",  "storageState": "gold/auth/admin.json" },
+  { "id": "viewer", "storageState": "gold/auth/viewer.json" }
+]
+```
+
+A page with no `roles` is visited signed out. A page with `"roles": ["admin", "viewer"]` is visited once per role. Create each file with a login script under `gold/auth/`, or with `agent-browser state save gold/auth/<role>.json` from a `--cdp`-attached signed-in Chrome. Never commit the files.
+
+## Pages
+
+```json
+"pages": [
+  {
+    "id": "dashboard",
+    "path": "/dashboard",
+    "roles": ["admin", "viewer"],
+    "frozen": true,
+    "dismiss": ["#cookie-banner"],
+    "states": [ { "id": "empty", "query": "?fixture=empty" } ]
+  }
+]
+```
+
+- `frozen: true`: a pixel change fails `diff` (error). Only for pages a human has approved and that are stable. Default `false`: differences are review items.
+- `states`: each is a separate visit; ids look like `dashboard:empty` in reports.
+- `"unverifiedRender": true`: the page is cited in source but was not confirmed to render.
+- Do not list pages that mutate data on load or trigger billing, emails or webhooks.
+
+## Endpoints
+
+```json
+"endpoints": [
+  { "id": "users-list", "method": "GET", "path": "/api/v1/users", "roles": ["admin"], "headers": { "Accept": "application/json" } }
+]
+```
+
+Only GET endpoints are ever called. A `POST` entry may be documented but is skipped unless the host is in `settings.safeHosts`.
+
+## Experiments
+
+```json
+"experiments": [
+  { "flag": "pricing-layout", "variants": ["A", "B", "C"], "param": "gbxp", "header": null }
+]
+```
+
+`"A"` is always the control. `param` defaults to `gbxp`; `header` is `null` or a header name. Scripts apply a variant as `?gbxp=<flag>:<variant>` on every page and endpoint, send the header, and set `GOLDBERRY_EXPERIMENT_FLAG`, `GOLDBERRY_EXPERIMENT_VARIANT` and `GOLDBERRY_VARIANT` for the test commands. See `../../goldberry-generate/references/unit-and-experiments.md`.
+
+## Complete example
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "app": { "name": "Acme Console", "framework": "next" },
+    "ports": { "dev": 3000 },
+    "baseline": "gold/baseline",
+    "browser": { "binary": "agent-browser" },
+    "vision": { "primary": { "provider": "pi", "model": "zai/glm-5.4", "command": null, "timeoutMs": 120000 } },
+    "phase": { "enabled": false, "skillDir": null, "baseline": "phase-baseline.json", "paths": ["src"] },
+    "capture": { "viewports": [{ "id": "mobile", "width": 390, "height": 844 }, { "id": "tablet", "width": 1024, "height": 768 }, { "id": "desktop", "width": 1440, "height": 900 }], "dismiss": [], "settleMs": 500 },
+    "perf": { "lcp": 2500, "cls": 0.1, "ttfb": 800, "fcp": 1800, "regressionRatio": 1.25 },
+    "tests": { "unitCommand": "npx vitest run --dir gold/unit", "playwrightCommand": "npx playwright test --config gold/playwright.config.ts" },
+    "bombadil": { "enabled": false, "timeLimit": "5m", "spec": "gold/properties.ts", "args": [] },
+    "safeHosts": [],
+    "slop": { "include": ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"], "exclude": ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"], "tokensFile": null, "allowEmoji": false, "extraPlaceholders": [], "rules": {} },
+    "attempts": { "max": 2 }
+  },
+  "roles": [
+    { "id": "admin", "storageState": "gold/auth/admin.json" },
+    { "id": "viewer", "storageState": "gold/auth/viewer.json" }
+  ],
+  "pages": [
+    { "id": "login", "path": "/login", "dismiss": ["#cookie-banner"] },
+    { "id": "dashboard", "path": "/dashboard", "roles": ["admin", "viewer"], "frozen": true, "states": [{ "id": "empty", "query": "?fixture=empty" }] },
+    { "id": "users", "path": "/settings/users", "roles": ["admin"] }
+  ],
+  "endpoints": [
+    { "id": "users-list", "method": "GET", "path": "/api/v1/users", "roles": ["admin"], "headers": { "Accept": "application/json" } }
+  ],
+  "experiments": [
+    { "flag": "users-table-density", "variants": ["A", "B"] }
+  ]
+}
+```
+
+## How to validate
+
+Run `node gold/scripts/check.mjs --only trace` (first output line: `run <id> -> gold/runs/<id>`). It fails on JSON that does not parse, a page with an unknown role id, or a duplicate id; `findings[].fix` names the field. Never add an entry to make a finding go away.

@@ -1,0 +1,42 @@
+[
+  {
+    "index": 1,
+    "tag": "button",
+    "role": "button",
+    "name": "Dismiss",
+    "text": "Dismiss",
+    "selector": "[aria-label='Dismiss']",
+    "bbox": { "x": 120, "y": 60, "width": 80, "height": 24 },
+    "visible": true,
+    "scrollWidth": 80,
+    "scrollHeight": 24,
+    "clientWidth": 80,
+    "clientHeight": 24,
+    "fontSize": "14px",
+    "fontWeight": "500",
+    "color": "#1f2937",
+    "backgroundColor": "#f3f4f6",
+    "effectiveBackground": "#f3f4f6",
+    "broken": false
+  },
+  {
+    "index": 2,
+    "tag": "h1",
+    "role": "heading",
+    "name": "Active alerts",
+    "text": "Active alerts",
+    "selector": "h1",
+    "bbox": { "x": 120, "y": 90, "width": 300, "height": 40 },
+    "visible": true,
+    "scrollWidth": 300,
+    "scrollHeight": 40,
+    "clientWidth": 300,
+    "clientHeight": 40,
+    "fontSize": "32px",
+    "fontWeight": "700",
+    "color": "#000000",
+    "backgroundColor": "#ffffff",
+    "effectiveBackground": "#ffffff",
+    "broken": false
+  }
+]

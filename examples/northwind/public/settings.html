@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · Northwind Console</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body data-page="settings">
+  <aside class="sidebar">
+    <p class="brand"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="2" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>Northwind Console</p>
+    <nav aria-label="Primary"><ul class="nav"></ul></nav>
+  </aside>
+  <main class="content">
+    <div class="topbar"><h1>Settings</h1><span class="env">production · eu-central-1</span></div>
+    <form class="settings" id="settings-form" aria-describedby="saved">
+      <section class="card" aria-labelledby="notify-title">
+        <h2 id="notify-title">Notifications</h2>
+        <div class="switch">
+          <label for="email">Email on critical alerts<span class="meta">Sent to the on-call rotation address</span></label>
+          <input type="checkbox" id="email" checked>
+        </div>
+        <div class="switch">
+          <label for="digest">Weekly digest<span class="meta">Mondays at 09:00 UTC</span></label>
+          <input type="checkbox" id="digest">
+        </div>
+      </section>
+      <section class="card" aria-labelledby="retention-title">
+        <h2 id="retention-title">Retention</h2>
+        <div class="field"><label for="days">Keep resolved alerts for</label><select id="days"><option>30 days</option><option>90 days</option><option>1 year</option></select></div>
+        <p>Resolved alerts older than this are deleted from the workspace.</p>
+      </section>
+      <div><button type="submit" class="button">Save changes</button></div>
+      <p class="meta" id="saved" role="status" hidden>Changes saved.</p>
+    </form>
+  </main>
+  <script src="/public/app.js"></script>
+</body>
+</html>

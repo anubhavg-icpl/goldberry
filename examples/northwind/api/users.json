@@ -1,0 +1,5 @@
+[
+  {"id":"u-1","name":"Priya Raman","role":"owner","mfa":true},
+  {"id":"u-2","name":"Tomas Lindqvist","role":"admin","mfa":true},
+  {"id":"u-3","name":"Mei Chen","role":"viewer","mfa":false}
+]

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Northwind Console</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body data-page="dashboard">
+  <aside class="sidebar">
+    <p class="brand"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="2" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>Northwind Console</p>
+    <nav aria-label="Primary"><ul class="nav"></ul></nav>
+  </aside>
+  <main class="content">
+    <div class="topbar"><h1>Dashboard</h1><span class="env">production · eu-central-1</span></div>
+    <div class="kpis" id="kpis"></div>
+    <section class="section" aria-labelledby="recent-title">
+      <h2 id="recent-title">Recent alerts</h2>
+      <div class="table-wrap" tabindex="0"><ul class="list" id="recent-alerts"></ul></div>
+    </section>
+    <section class="section" aria-labelledby="health-title">
+      <h2 id="health-title">Endpoint health</h2>
+      <div class="table-wrap" tabindex="0">
+        <table>
+          <colgroup>
+            <col class="w36">
+            <col class="w24">
+            <col class="w20">
+            <col class="w20">
+          </colgroup>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Region</th><th scope="col">Status</th><th scope="col">Latency</th></tr></thead>
+          <tbody id="health"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="/public/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "runId": "r-perf",
+  "base": "main",
+  "perf": [
+    {
+      "page": "dashboard",
+      "role": null,
+      "viewport": "desktop",
+      "theme": "light",
+      "state": null,
+      "baseline": { "ttfb": 850, "fcp": 1500, "lcp": 2450, "cls": 0.09 },
+      "candidate": { "ttfb": 900, "fcp": 1600, "lcp": 2600, "cls": 0.09 }
+    },
+    {
+      "page": "alerts",
+      "role": "admin",
+      "viewport": "mobile",
+      "theme": "light",
+      "state": "empty",
+      "baseline": { "ttfb": 300, "fcp": null, "lcp": 1000, "cls": 0.01 },
+      "candidate": { "ttfb": null, "fcp": 500, "lcp": 1400, "cls": 0.08 }
+    }
+  ],
+  "findings": []
+}

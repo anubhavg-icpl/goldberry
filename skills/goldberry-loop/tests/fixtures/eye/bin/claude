@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+// Fake Claude CLI for the eye self-test (a test fixture, not product code): always flags
+// element 1 (clipping) and element 3 (broken-image). FAKE_CLAUDE_MODE=fail exits 1 instead.
+import { appendFileSync } from "node:fs";
+
+if (process.env.FAKE_PI_ARGS_FILE) {
+  // One JSON line per call: the argv, and the prompt text (the argument after -p).
+  const argv = process.argv.slice(2);
+  appendFileSync(process.env.FAKE_PI_ARGS_FILE, `${JSON.stringify({ argv, prompt: argv[argv.indexOf("-p") + 1] ?? null })}\n`);
+}
+
+if (process.env.FAKE_CLAUDE_MODE === "fail") {
+  process.stderr.write("claude: not logged in\n");
+  process.exitCode = 1;
+} else {
+  process.stdout.write(
+    JSON.stringify({
+      findings: [
+        {
+          element: 1,
+          bbox: null,
+          category: "clipping",
+          severity: "medium",
+          confidence: 0.7,
+          evidence: 'Button "Submit" is clipped',
+          expected: "The whole label is visible",
+        },
+        {
+          element: 3,
+          bbox: null,
+          category: "broken-image",
+          severity: "low",
+          confidence: 0.5,
+          evidence: 'Logo "Acme" shows a broken image icon',
+          expected: "The logo renders",
+        },
+      ],
+    }),
+  );
+}

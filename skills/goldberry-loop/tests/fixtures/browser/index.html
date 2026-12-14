@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture Home</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; }
+    .tall { height: 2400px; background: #eee; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Fixture</h1>
+    <p><a href="/next.html">Learn more</a></p>
+    <p><img id="logo" src="/pixel.png" alt="Logo" width="40" height="40"></p>
+    <p>
+      <!-- an icon button without an accessible name and an image without alt: the a11y targets -->
+      <button type="button" id="icon-only" aria-label=""><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" /></svg></button>
+      <img id="no-alt" src="/pixel.png" width="40" height="40">
+    </p>
+    <p><label id="name-label" for="name">Name</label> <input id="name"></p>
+    <!-- changes 300 ms after load: a capture only sees "settled" after settle() -->
+    <p id="late">loading</p>
+    <div class="tall">tall content</div>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Users</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="/">Acme</a>
+    <a href="/">Home</a>
+    <a href="/users.html">Users</a>
+    <a href="/settings.html">Settings</a>
+    <a href="/about.html">About</a>
+    <a href="/wide.html">Pricing</a>
+  </nav>
+  <main>
+    <h1>Users</h1>
+    <div class="wide-banner"></div>
+    <table class="users">
+      <thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td>Ada Lovelace</td><td>ada@acme.test</td><td>admin</td></tr>
+        <tr><td>Grace Hopper</td><td>grace@acme.test</td><td>admin</td></tr>
+        <tr><td>Linus Torvalds</td><td>linus@acme.test</td><td>viewer</td></tr>
+      </tbody>
+    </table>
+    <form aria-label="Add user">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="text">
+      <button type="submit">Add user</button>
+    </form>
+  </main>
+</body>
+</html>

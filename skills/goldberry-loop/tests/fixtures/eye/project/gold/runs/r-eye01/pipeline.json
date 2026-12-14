@@ -1,0 +1,8 @@
+{
+  "runId": "r-eye01",
+  "createdAt": "2026-12-14T10:15:00.000Z",
+  "cwd": "/fixture/project",
+  "headSha": null,
+  "base": "main",
+  "status": "open"
+}

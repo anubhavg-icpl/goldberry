@@ -1,0 +1,1224 @@
+#!/usr/bin/env node
+/**
+ * diff.mjs — baseline vs candidate: screenshots, ARIA snapshots, API responses.
+ *
+ *   node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b]
+ *     [--baseline DIR] [--save-baseline] [--experiments <flags|all>] [--noise-mask]
+ *     [--reset-attempts] [--dry-run]
+ *
+ * Flow: load gold/manifest.json -> open the run dir -> prepare the baseline (a saved
+ * capture dir, or a git worktree of the base ref started on ports.baseline) and the
+ * candidate (the running app, or app.startCommand on ports.candidate) -> capture pages
+ * and endpoints of both, once for the control and once per experiment variant ->
+ * compare -> diff.json. Everything spawned or created is released in a finally.
+ *
+ * Deterministic veto (P1): pass/fail comes from these rules, never from a model.
+ *   error  diff.page.broken, diff.page.frozen-changed, diff.aria.name-loss,
+ *          diff.api.field-removed / type-changed / status-5xx / error-introduced / unreachable,
+ *          diff.page.horizontal-overflow (when new)
+ *   warn   diff.page.dimension-change, diff.page.horizontal-overflow (pre-existing), perf.*
+ *   info   diff.page.changed, diff.aria.structure-changed, diff.api.field-added /
+ *          value-changed / status-changed / write-skipped, exp.delta, diff.no-baseline
+ * Exit codes: 0 pass, 1 findings failed, 2 usage/config/environment, 3 parked.
+ */
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  AttemptTracker,
+  ConfigError,
+  DEFAULT_SETTINGS,
+  EXIT,
+  applyVariant,
+  fail,
+  finding,
+  finish,
+  loadManifest,
+  log,
+  matchesGlob,
+  openRun,
+  parseArgs,
+  resolveExperiments,
+  variantEnvFor,
+} from "./common.mjs";
+import { launch, BrowserEnvError } from "./ab.mjs";
+import { overlayInjectJs, overlayRemoveJs } from "./overlay.mjs";
+import { diffAriaSnapshots } from "./aria-diff.mjs";
+import { diffEndpoint, statusClass } from "./api-diff.mjs";
+import { PERF_JS, parsePerf, perfRules, perfSettings } from "./perf.mjs";
+import { variantsFor, variantHeaders } from "./experiments.mjs";
+import { DiffEnvError, joinUrl, portOf, withQuery } from "./serve.mjs";
+import { isCaptureDir, prepareBaseline, prepareCandidate, saveBaselineDir } from "./baseline.mjs";
+import { cropImage, decodePng, diffImages, intersects } from "./png.mjs";
+
+/** The example shown after every environment error. */
+const EXAMPLE = "node gold/scripts/diff.mjs --base main";
+const SEVERITY_RANK = { info: 0, warn: 1, error: 2 };
+
+const SPEC = {
+  name: "diff",
+  summary:
+    "Baseline vs candidate: screenshots, ARIA snapshots, API responses.\n" +
+    "Captures every manifest page (per viewport, theme, role and state) and endpoint of the\n" +
+    "baseline build and the candidate, compares them with deterministic rules and writes\n" +
+    "diff.json plus pages/, api/ and crops/ into the run dir.",
+  flags: {
+    base: { type: "string", meaning: "git ref the candidate is compared against (default settings.baseline.ref)" },
+    "run-id": { type: "string", meaning: "reuse this run dir (default GOLDBERRY_RUN_ID, else the newest open run, else a new one)" },
+    only: { type: "string", meaning: "comma-separated subset to compare: pages, api" },
+    pages: { type: "string", meaning: "comma-separated page ids to capture (default: every manifest page)" },
+    baseline: { type: "string", meaning: "reuse a saved capture dir (gold/baselines/<ref>) instead of building the base ref" },
+    "save-baseline": { type: "bool", meaning: "copy the baseline capture to gold/baselines/<ref>/ (human approval act)" },
+    experiments: { type: "string", meaning: "flag[,flag] or all: also compare every non-control variant of these experiment flags" },
+    "noise-mask": { type: "bool", meaning: "capture the baseline twice and exclude the regions that differ between the two captures" },
+    "reset-attempts": { type: "bool", meaning: "clear the attempt counter in gold/state.json first (human decision)" },
+    "dry-run": { type: "bool", meaning: "print the commands and the capture plan without touching anything" },
+  },
+  examples: [
+    "--base main",
+    "--base main --only api",
+    "--base main --pages home,users",
+    "--base main --save-baseline",
+    "--baseline gold/baselines/main",
+    "--experiments all --base main",
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+export async function main(argv = process.argv.slice(2)) {
+  const { values, unknown, help } = parseArgs(argv, SPEC);
+  if (help) return EXIT.OK;
+  if (unknown.length > 0) return EXIT.USAGE; // parseArgs already printed the error and the usage
+  const root = process.cwd();
+  let manifest;
+  try {
+    manifest = loadManifest(root);
+    if (values["dry-run"] === true) {
+      log.info(dryRunReport(root, manifest, values));
+      log.flush();
+      return EXIT.OK;
+    }
+    const { exitCode, result, error } = await runDiff({
+      root,
+      base: values.base,
+      runId: values["run-id"],
+      only: values.only,
+      pages: values.pages,
+      baselineDir: values.baseline,
+      saveBaseline: values["save-baseline"] === true,
+      experiments: values.experiments,
+      noiseMask: values["noise-mask"] === true,
+      resetAttempts: values["reset-attempts"] === true,
+    });
+    if (error) {
+      log.error(`environment error: ${error.message}\n  Example: ${EXAMPLE}`);
+      return EXIT.USAGE;
+    }
+    process.stdout.write(`${resultLine(result)}\n`);
+    return exitCode;
+  } catch (error) {
+    if (error instanceof ConfigError) return fail(error.message);
+    throw error;
+  }
+}
+
+/** Machine-readable last line (stdout): `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>`. */
+function resultLine(result) {
+  const pages = [...result.pages, ...result.experiments.flatMap((e) => e.pages)];
+  const inStatus = (...statuses) => pages.filter((p) => statuses.includes(p.status)).length;
+  const by = (severity) => result.findings.filter((f) => f.severity === severity).length;
+  return (
+    `diff: ${result.runId} pages=${pages.length} changed=${inStatus("changed", "dimension-change")} broken=${inStatus("broken", "error")}` +
+    ` errors=${by("error")} warns=${by("warn")} parked=${result.parked.length}`
+  );
+}
+
+/** `--dry-run`: the commands that would run and the capture plan, as text. */
+function dryRunReport(root, manifest, values) {
+  const { settings } = manifest;
+  const baseRef = values.base ?? settings.baseline.ref;
+  const variants = variantsFor(resolveExperiments(values.experiments, manifest.experiments));
+  const selection = selectionOf(manifest, values);
+  const roles = ["anonymous", ...manifest.roles.map((r) => r.id)];
+  const { viewports, themes } = settings.capture;
+  const captures = (pages) =>
+    pages.reduce((n, page) => n + viewports.length * themes.length * roles.length * (1 + (page.states?.length ?? 0)), 0);
+  const calls = selection.endpoints.length * roles.length;
+  const port = (command, p) => command.replaceAll("{port}", String(p));
+  const lines = ["goldberry diff — dry run: nothing is executed, gold/ is not touched", `base: ${baseRef}`, "baseline:"];
+  if (values.baseline) {
+    lines.push(`  reuse the saved capture in ${path.resolve(root, values.baseline)} (no worktree, no app)`);
+  } else {
+    const worktree = path.resolve(root, settings.baseline.worktreeDir);
+    lines.push(`  git worktree add --detach ${worktree} ${baseRef}`);
+    lines.push(`  in ${worktree}: ${settings.app.installCommand ?? "(settings.app.installCommand is not set)"}`);
+    lines.push(
+      settings.app.startCommand
+        ? `  ${port(settings.app.startCommand, settings.ports.baseline)}  (settings.app.startCommand on ports.baseline)`
+        : "  no baseline app: settings.app.startCommand is not set (needed without --baseline)",
+    );
+  }
+  lines.push(
+    "candidate:",
+    settings.app.startCommand
+      ? `  ${port(settings.app.startCommand, portOf(settings.app.baseUrl, settings.ports.candidate))}` +
+        `  (settings.app.startCommand; only when nothing listens on ${settings.app.baseUrl})`
+      : `  the app must already be running at ${settings.app.baseUrl} (settings.app.startCommand is not set)`,
+    "capture plan:",
+    `  control: ${selection.pages.length} page(s) x ${viewports.length} viewport(s) x ${themes.length} theme(s) x ${roles.length} role(s)` +
+      ` = ${captures(selection.pages)} page captures; ${selection.endpoints.length} endpoint(s) x ${roles.length} role(s) = ${calls} calls`,
+  );
+  for (const { experiment, variant, suffix } of variants) {
+    lines.push(
+      `  ${experiment.flag}:${variant}: ${captures(selection.pages)} page captures, ${calls} calls,` +
+        ` every URL + ?${experiment.param}=${experiment.flag}:${variant}` +
+        `${experiment.header ? `, header ${experiment.header}` : ""}, env GOLDBERRY_VARIANT=${experiment.flag}:${variant},` +
+        ` artifact suffix "${suffix}"`,
+    );
+  }
+  if (values["noise-mask"] === true) lines.push(`  --noise-mask: the baseline pages are captured a second time (${captures(selection.pages)} more)`);
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration
+// ---------------------------------------------------------------------------
+
+/**
+ * runDiff({ root, base, runId, only, pages, baselineDir, saveBaseline, experiments, noiseMask, resetAttempts })
+ * -> { exitCode, result, run, error? }. diff.json is always written (for an environment
+ * error too, with `error`), attempts are counted in gold/state.json, and nothing calls
+ * process.exit. `error` is the DiffEnvError of a broken environment (exit code 2).
+ */
+export async function runDiff(opts) {
+  const root = path.resolve(opts.root);
+  const manifest = loadManifest(root);
+  const { settings } = manifest;
+  const base = opts.base ?? settings.baseline.ref;
+  const experiments = resolveExperiments(opts.experiments, manifest.experiments);
+  const selection = selectionOf(manifest, opts);
+  const run = openRun(root, settings, { runId: opts.runId, base });
+  const tracker = AttemptTracker.load(path.join(root, "gold", "state.json"), settings.attempts.max);
+  if (opts.resetAttempts === true) tracker.reset();
+
+  const result = {
+    runId: run.runId,
+    base,
+    candidate: null,
+    baseline: null,
+    pages: [],
+    endpoints: [],
+    perf: [],
+    experiments: [],
+    noiseMask: opts.noiseMask === true,
+    findings: [],
+    summary: [],
+    parked: [],
+  };
+  const ctx = {
+    root,
+    manifest,
+    settings,
+    selection,
+    run,
+    result,
+    opts,
+    roles: rolesOf(root, manifest),
+    variants: variantsFor(experiments),
+    noise: null,
+  };
+  let exitCode = EXIT.OK;
+  let envError = null;
+  try {
+    exitCode = await diffAll(ctx);
+  } catch (error) {
+    if (!(error instanceof DiffEnvError)) throw error;
+    // the environment broke: diff.json still says why, attempts are not counted
+    envError = error;
+    result.error = error.message;
+    exitCode = EXIT.USAGE;
+  }
+  result.checks = result.summary.filter((row) => row.counts.error + row.counts.warn + row.counts.info + row.counts.changes > 0).map(summaryRow);
+  const code = finish(run, { exitCode, artifact: "diff.json", data: result, tracker, sources: ["diff", "exp"], failOn: "error" });
+  return envError ? { exitCode: code, result, run, error: envError } : { exitCode: code, result, run };
+}
+
+/** Control pass, then one pass per experiment variant; returns the exit code before parking. */
+async function diffAll(ctx) {
+  const { opts, result, run, settings, selection } = ctx;
+  if (opts.noiseMask === true && opts.baselineDir) {
+    throw new DiffEnvError("--noise-mask needs a running baseline build (--base REF): a saved --baseline capture cannot be captured twice");
+  }
+  const baseline = await prepareBaseline({ root: ctx.root, settings, baseRef: result.base, baselineDir: opts.baselineDir });
+  result.baseline = baseline.kind === "dir" ? { dir: baseline.dir } : { url: baseline.url, sha: baseline.sha };
+  let candidate = null;
+  try {
+    candidate = await prepareCandidate({ root: ctx.root, settings });
+    result.candidate = { url: candidate.url };
+
+    const control = await runPass({ ctx, baseline, candidate, variant: null, perf: perfSettings(settings) });
+    result.pages = control.pages;
+    result.endpoints = control.endpoints;
+    result.perf = control.perf;
+    result.findings.push(...control.findings);
+    result.summary.push(...control.summary);
+
+    for (const variant of ctx.variants) {
+      const pass = await runPass({ ctx, baseline, candidate, variant, perf: null });
+      const { deltas, findings } = compareDeltas({ ctx, control, pass, variant });
+      result.experiments.push({
+        flag: variant.experiment.flag,
+        variant: variant.variant,
+        pages: pass.pages,
+        endpoints: pass.endpoints,
+        deltas,
+        findings: [...pass.findings, ...findings],
+      });
+      result.findings.push(...pass.findings, ...findings);
+      result.summary.push(...pass.summary);
+    }
+
+    if (opts.saveBaseline === true && baseline.kind === "worktree") {
+      const saved = saveBaselineDir(path.join(run.runDir, "baseline"), ctx.root, result.base);
+      log.info(`baseline saved: ${saved}`);
+      result.baseline.savedTo = saved;
+    }
+  } finally {
+    await candidate?.stop();
+    await baseline.cleanup();
+  }
+
+  const live = (f) => f.isNew !== false;
+  const failing = result.findings.some((f) => live(f) && SEVERITY_RANK[f.severity] >= SEVERITY_RANK.error);
+  // a broken page never passes, not even when the baseline was broken too
+  const broken = result.findings.some((f) => f.rule === "diff.page.broken");
+  return failing || broken ? EXIT.FAIL : EXIT.OK;
+}
+
+/**
+ * One full baseline-vs-candidate capture + comparison, for the control or for one variant.
+ * Both builds get the variant (URLs, endpoint header, environment of spawned commands).
+ */
+async function runPass({ ctx, baseline, candidate, variant, perf }) {
+  const { settings, selection, run, roles } = ctx;
+  const suffix = variant?.suffix ?? "";
+  const env = variant ? variantEnvFor(variant.experiment, variant.variant) : undefined;
+  const pass = { findings: [], summary: [], dir: { candidate: run.runDir, baseline: run.runDir } };
+
+  // baseline: the saved capture dir, or the baseline build started with this pass's environment
+  let base;
+  if (baseline.kind === "dir") {
+    pass.dir.baseline = baseline.dir;
+    base = readCapture(baseline.dir, suffix);
+  } else {
+    const baselineApp = await baseline.start(env);
+    pass.dir.baseline = path.join(run.runDir, "baseline");
+    try {
+      // perf is measured for both builds of the control pass (null in a variant pass)
+      base = await captureTarget({ ctx, name: "baseline", url: baselineApp.url, outDir: pass.dir.baseline, roles, variant, perf });
+      if (!variant && ctx.opts.noiseMask === true) ctx.noise = await captureNoise({ ctx, url: baselineApp.url, base, roles });
+    } finally {
+      await baseline.stop();
+    }
+  }
+
+  // candidate: spawned with this pass's environment, or the app that is already running
+  if (candidate.kind === "spawned") await candidate.start(env);
+  else if (variant) {
+    log.warn(
+      `candidate is already running: GOLDBERRY_VARIANT=${env.GOLDBERRY_VARIANT} was not set for it (URLs and headers still carry the variant)`,
+    );
+  }
+  let cand;
+  try {
+    cand = await captureTarget({ ctx, name: "candidate", url: candidate.url, outDir: pass.dir.candidate, roles, variant, perf });
+  } finally {
+    await candidate.stop();
+  }
+
+  if (base.missing) {
+    const label = `variant ${variant.experiment.flag}:${variant.variant}`;
+    pass.findings.push(
+      finding(
+        "diff.no-baseline",
+        label,
+        `the saved baseline has no capture of this ${label}: pages and endpoints are only compared with the control candidate`,
+        { severity: "info", isNew: false },
+      ),
+    );
+  }
+  pass.capture = { baseline: base, candidate: cand };
+  pass.pages = comparePages({ ctx, pass, variant, base, cand });
+  pass.endpoints = compareEndpoints({ ctx, pass, variant, base, cand });
+  pass.perf = perf ? comparePerf({ ctx, pass, base, cand, perf }) : [];
+  return pass;
+}
+
+// ---------------------------------------------------------------------------
+// Selection, roles, plans
+// ---------------------------------------------------------------------------
+
+/** Pages and endpoints selected by --only / --pages / ignore.pagePaths (ConfigError on bad input). */
+function selectionOf(manifest, values) {
+  const parts = values.only === undefined ? ["pages", "api"] : String(values.only).split(",").map((s) => s.trim()).filter(Boolean);
+  const bad = parts.filter((p) => p !== "pages" && p !== "api");
+  if (bad.length > 0) throw new ConfigError(`--only accepts "pages" and/or "api" (got "${bad.join(", ")}")`);
+  let pages = manifest.pages;
+  if (values.pages !== undefined) {
+    const ids = String(values.pages).split(",").map((s) => s.trim()).filter(Boolean);
+    const unknown = ids.filter((id) => !manifest.pages.some((p) => p.id === id));
+    if (unknown.length > 0) throw new ConfigError(`--pages: page "${unknown[0]}" is not in the manifest`);
+    pages = manifest.pages.filter((p) => ids.includes(p.id));
+  }
+  const ignored = manifest.settings.capture.ignore.pagePaths;
+  return {
+    pages: parts.includes("pages") ? pages.filter((p) => !ignored.some((glob) => matchesGlob(p.path, glob))) : [],
+    endpoints: parts.includes("api") ? manifest.endpoints : [],
+  };
+}
+
+/** Anonymous + every role whose storageState file exists. */
+function rolesOf(root, manifest) {
+  const roles = [{ id: null, storageState: null }];
+  for (const role of manifest.roles) {
+    if (!role.storageState) continue;
+    const file = path.resolve(root, role.storageState);
+    if (!fs.existsSync(file)) {
+      log.warn(`role "${role.id}": storageState ${role.storageState} does not exist, the role is skipped`);
+      continue;
+    }
+    roles.push({ id: role.id, storageState: file });
+  }
+  return roles;
+}
+
+/** Every page x viewport x theme x role x state combination of a selection. */
+function pageCombos(selection, settings, roles) {
+  const combos = [];
+  for (const page of selection.pages) {
+    for (const viewport of settings.capture.viewports) {
+      for (const theme of settings.capture.themes) {
+        for (const role of roles) {
+          for (const state of [null, ...(page.states ?? [])]) combos.push({ page, viewport, theme, role, state });
+        }
+      }
+    }
+  }
+  return combos;
+}
+
+/** File stem of one capture: `<viewport>-<theme>[-<state>][.<role>]`. */
+export function captureName(viewport, theme, state, role) {
+  return `${viewport}-${theme}${state ? `-${state}` : ""}${role ? `.${role}` : ""}`;
+}
+
+/** The capture coordinates of a page record, as added to its findings. */
+const comboOf = (c) => ({ viewport: c.viewport, theme: c.theme, role: c.role, state: c.state });
+
+/** Identity of a capture across baseline / candidate / control / variant passes. */
+const pageKey = (c) => `${c.page}|${c.role ?? ""}|${c.viewport}|${c.theme}|${c.state ?? ""}`;
+const endpointKey = (c) => `${c.endpoint}|${c.role ?? ""}`;
+
+// ---------------------------------------------------------------------------
+// Capture
+// ---------------------------------------------------------------------------
+
+let sessionCounter = 0;
+
+/** BrowserEnvError (driver missing or broken) -> DiffEnvError, carrying the install hint. */
+const asEnvError = (error) => (error instanceof BrowserEnvError ? new DiffEnvError(error.message, error.hint) : error);
+
+/** Runs `fn` with one driver session (one browser); the role's storage state is loaded before the first navigation. */
+async function withBrowser(ctx, name, storageState, fn) {
+  const { root, settings } = ctx;
+  const session = `goldberry-${name}-${process.pid}-${sessionCounter++}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  // the default binary lets $GOLDBERRY_AGENT_BROWSER (and PATH) decide; a configured one wins
+  const binary = settings.browser.binary === DEFAULT_SETTINGS.browser.binary ? undefined : settings.browser.binary;
+  let ab;
+  try {
+    ab = await launch({ session, cwd: root, binary });
+    if (storageState) await ab.cookies.load(storageState);
+  } catch (error) {
+    throw asEnvError(error);
+  }
+  try {
+    return await fn(ab);
+  } catch (error) {
+    throw asEnvError(error);
+  } finally {
+    await ab.close();
+  }
+}
+
+/**
+ * Captures every page (one browser per role) and every endpoint of one build into `outDir`:
+ *   pages/<page[@variant]>/<viewport>-<theme>[-state][.role].{png,annotated.png,aria.yml,elements.json,perf.json}
+ *   api/<endpoint[@variant]>[.role].json
+ *   capture[@variant].json — the index of everything captured
+ * A failed page or endpoint is recorded (status error) and never aborts the capture.
+ */
+async function captureTarget({ ctx, name, url, outDir, roles, variant, perf }) {
+  const { settings, selection } = ctx;
+  const record = { target: name, url, dir: outDir, pages: [], endpoints: [] };
+  // a capture dir always has both folders, whatever --only selected
+  for (const sub of ["pages", "api"]) fs.mkdirSync(path.join(outDir, sub), { recursive: true });
+  log.step(`capturing ${name} from ${url}${variant ? ` (variant ${variant.experiment.flag}:${variant.variant})` : ""}`);
+  for (const role of roles) {
+    if (selection.pages.length === 0) break;
+    await withBrowser(ctx, `${name}-${role.id ?? "anon"}`, role.storageState, async (ab) => {
+      for (const combo of pageCombos(selection, settings, [role])) {
+        record.pages.push(await capturePage({ ab, ctx, url, outDir, combo, variant, perf }));
+      }
+    });
+  }
+  for (const endpoint of selection.endpoints) {
+    for (const role of roles) record.endpoints.push(await captureEndpoint({ ctx, url, outDir, endpoint, role, variant }));
+  }
+  writeJson(path.join(outDir, `capture${variant?.suffix ?? ""}.json`), record);
+  return record;
+}
+
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+function writeText(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+function writeBuffer(file, buffer) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, buffer);
+}
+
+const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const readPng = (dir, rel) => decodePng(fs.readFileSync(path.join(dir, rel)));
+
+const dismissScript = (selector) => `(() => {
+  try {
+    const els = document.querySelectorAll(${JSON.stringify(selector)});
+    els.forEach((el) => el.remove());
+    return { removed: els.length };
+  } catch (error) {
+    return { error: error.message };
+  }
+})()`;
+
+async function capturePage({ ab, ctx, url, outDir, combo, variant, perf }) {
+  const { settings } = ctx;
+  const { page, viewport, theme, role, state } = combo;
+  const suffix = variant?.suffix ?? "";
+  const name = captureName(viewport.name, theme, state?.id, role.id);
+  const rel = (ext) => `pages/${page.id + suffix}/${name}.${ext}`;
+  let target = withQuery(joinUrl(url, page.path), (state?.query ?? "").replace(/^[?&]/, ""));
+  if (variant) target = applyVariant(target, variant.experiment, variant.variant);
+  const record = {
+    page: page.id,
+    role: role.id,
+    viewport: viewport.name,
+    theme,
+    state: state?.id ?? null,
+    url: target,
+    status: "ok",
+    httpStatus: null,
+    errors: [],
+    width: null,
+    height: null,
+    clientWidth: null,
+    overflow: null,
+    files: { png: null, annotated: null, aria: null, elements: null, perf: null },
+  };
+  try {
+    await ab.setViewport(viewport.width, viewport.height);
+    // networkidle (bounded by the driver's 30 s, then it settles for load): animations, polling and sockets must not block a capture
+    const nav = await ab.open(target, { waitUntil: "networkidle" });
+    record.httpStatus = nav.status;
+    if (nav.error) {
+      record.status = "error";
+      record.errors.push(nav.error);
+    } else {
+      await ab.settle(settings.app.settleMs);
+      // performance is read before any of our own DOM changes (theme, dismiss, overlay)
+      const perfRaw = perf ? parsePerf(await ab.eval(PERF_JS)) : null;
+      if (settings.capture.themeAttribute) {
+        await ab.eval(
+          `document.documentElement.setAttribute(${JSON.stringify(settings.capture.themeAttribute)}, ${JSON.stringify(theme)})`,
+        );
+      }
+      for (const selector of page.dismiss ?? []) {
+        const dismissed = await ab.eval(dismissScript(selector));
+        if (dismissed?.error) {
+          throw new ConfigError(`page "${page.id}": dismiss selector "${selector}" is not valid: ${dismissed.error}`);
+        }
+      }
+      const info = await ab.eval(`(${indexElements})()`);
+      record.width = info.width;
+      record.height = info.height;
+      record.clientWidth = info.clientWidth;
+      record.overflow = info.overflow;
+      record.errors = await ab.consoleErrors();
+      if (nav.status >= 500 || record.errors.length > 0) record.status = "broken";
+
+      writeJson(path.join(outDir, rel("elements.json")), info.elements);
+      await ab.eval(overlayInjectJs(info.elements.map((el) => ({ index: el.index, ...el.bbox }))));
+      await ab.screenshot({ path: path.join(outDir, rel("annotated.png")), fullPage: true });
+      await ab.eval(overlayRemoveJs());
+      await ab.screenshot({ path: path.join(outDir, rel("png")), fullPage: true });
+      writeText(path.join(outDir, rel("aria.yml")), `${await ab.snapshot()}\n`);
+      if (perfRaw) writeJson(path.join(outDir, rel("perf.json")), perfRaw);
+      record.files = { png: rel("png"), annotated: rel("annotated.png"), aria: rel("aria.yml"), elements: rel("elements.json"), perf: perfRaw ? rel("perf.json") : null };
+    }
+  } catch (error) {
+    if (error instanceof BrowserEnvError || error instanceof ConfigError) throw error;
+    record.status = "error";
+    record.errors.push(error.message);
+  }
+  if (record.status !== "ok") log.warn(`${name} ${target}: ${record.status} — ${describeErrors(record)}`);
+  return record;
+}
+
+/** GET, or any method on a safeHosts host; the role's cookies come from its storageState file. */
+async function captureEndpoint({ ctx, url, outDir, endpoint, role, variant }) {
+  const { settings } = ctx;
+  const suffix = variant?.suffix ?? "";
+  const method = String(endpoint.method).toUpperCase();
+  let target = joinUrl(url, endpoint.path);
+  if (variant) target = applyVariant(target, variant.experiment, variant.variant);
+  const file = `api/${endpoint.id}${suffix}${role.id ? `.${role.id}` : ""}.json`;
+  const record = { endpoint: endpoint.id, role: role.id, method, url: target, file, status: null, contentType: null, body: null };
+  if (method !== "GET" && !isSafeHost(target, settings.safeHosts)) {
+    record.skipped = "non-GET request to a host outside safeHosts";
+  } else {
+    const headers = { accept: "application/json", ...(endpoint.headers ?? {}), ...(variant ? variantHeaders(variant) : {}) };
+    if (role.storageState) headers.cookie = cookiesFor(role, target);
+    try {
+      const res = await fetch(target, { method, headers, redirect: "manual" });
+      const bytes = Buffer.from(await res.arrayBuffer());
+      record.status = res.status;
+      record.contentType = res.headers.get("content-type");
+      const text = bytes.toString("utf8");
+      // JSON bodies are stored parsed; anything else as its digest and size
+      record.body = record.contentType?.includes("json") ? tryJson(text) ?? binaryBody(bytes) : binaryBody(bytes);
+    } catch (error) {
+      record.error = error.cause?.message ?? error.message;
+    }
+  }
+  const { file: _file, ...stored } = record;
+  writeJson(path.join(outDir, file), stored);
+  return record;
+}
+
+const tryJson = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const binaryBody = (bytes) => ({ sha1: createHash("sha1").update(bytes).digest("hex"), bytes: bytes.length });
+
+function isSafeHost(url, globs) {
+  const { host, hostname } = new URL(url);
+  return globs.some((glob) => matchesGlob(host, glob) || matchesGlob(hostname, glob));
+}
+
+/** Cookie header of a storageState file for `url` (every cookie whose domain matches the host). */
+function cookiesFor(role, url) {
+  let state;
+  try {
+    state = readJson(role.storageState);
+  } catch (error) {
+    throw new DiffEnvError(`role "${role.id}": storageState ${role.storageState} is not valid JSON: ${error.message}`);
+  }
+  const host = new URL(url).hostname;
+  return (state.cookies ?? [])
+    .filter((cookie) => {
+      const domain = String(cookie.domain).replace(/^\./, "");
+      return host === domain || host.endsWith(`.${domain}`);
+    })
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .join("; ");
+}
+
+/** Capture index of a saved baseline dir; `{ pages: [], endpoints: [] }` when it has no capture of a variant. */
+function readCapture(dir, suffix) {
+  const file = path.join(dir, `capture${suffix}.json`);
+  if (!isCaptureDir(dir) || (!suffix && !fs.existsSync(file))) {
+    throw new DiffEnvError(`baseline dir "${dir}" is not a capture written by goldberry diff --save-baseline (no pages/ + api/ + capture${suffix}.json)`);
+  }
+  if (!fs.existsSync(file)) {
+    log.warn(`baseline dir ${dir} has no capture${suffix}.json: the variant is only compared with the control candidate`);
+    return { pages: [], endpoints: [], missing: true };
+  }
+  return readJson(file);
+}
+
+/**
+ * Second capture of the baseline pages (--noise-mask): the regions that differ between the two
+ * captures are noise. Each region is widened to the element that contains it (a clock, a
+ * spinner, a carousel slide), because two samples only show the pixels that happened to move.
+ */
+async function captureNoise({ ctx, url, base, roles }) {
+  const { settings, selection } = ctx;
+  const outDir = path.join(base.dir, "noise");
+  const record = { target: "baseline-noise", url, dir: outDir, pages: [], endpoints: [] };
+  const masks = {};
+  for (const role of roles) {
+    await withBrowser(ctx, `baseline-noise-${role.id ?? "anon"}`, role.storageState, async (ab) => {
+      for (const combo of pageCombos(selection, settings, [role])) {
+        const second = await capturePage({ ab, ctx, url, outDir, combo, variant: null, perf: null });
+        record.pages.push(second);
+        const first = base.pages.find((c) => pageKey(c) === pageKey(second));
+        if (first?.status === "error" || second.status === "error" || !first?.files.png) continue;
+        const changed = diffImages(readPng(base.dir, first.files.png), readPng(outDir, second.files.png), {
+          threshold: settings.capture.pixelThreshold,
+          minRegionArea: settings.capture.minRegionArea,
+        }).regions;
+        if (changed.length === 0) continue;
+        const regions = await ab.eval(`(${snapToElements})(${JSON.stringify(changed.map(({ id, x, y, width, height }) => ({ id, x, y, width, height })))})`);
+        masks[pageKey(second)] = regions;
+        log.info(
+          `noise mask ${second.page}/${captureName(second.viewport, second.theme, second.state, second.role)}: ` +
+            regions.map((r) => `${r.id} ${r.width}x${r.height}`).join(", "),
+        );
+      }
+    });
+  }
+  writeJson(path.join(outDir, "capture.json"), record);
+  return masks;
+}
+
+/** Runs inside the page (serialised with toString()): widens every region to the smallest element that contains it. */
+function snapToElements(regions) {
+  return regions.map((region) => {
+    window.scrollTo(0, Math.max(0, region.y - 100));
+    const sx = window.scrollX;
+    const sy = window.scrollY;
+    const w = region.width;
+    const h = region.height;
+    const points = [
+      [region.x + w / 2, region.y + h / 2],
+      [region.x + 2, region.y + 2],
+      [region.x + w - 2, region.y + 2],
+      [region.x + 2, region.y + h - 2],
+      [region.x + w - 2, region.y + h - 2],
+    ];
+    let best = null;
+    for (const [px, py] of points) {
+      const top = document.elementsFromPoint(px - sx, py - sy).find((el) => el !== document.documentElement && el !== document.body);
+      if (!top) continue;
+      const r = top.getBoundingClientRect();
+      const box = { x: r.x + sx, y: r.y + sy, width: r.width, height: r.height };
+      if (box.x <= region.x && box.y <= region.y && box.x + box.width >= region.x + w && box.y + box.height >= region.y + h) {
+        if (!best || box.width * box.height < best.width * best.height) best = box;
+      }
+    }
+    if (!best) return region;
+    const x = Math.floor(best.x);
+    const y = Math.floor(best.y);
+    return { id: region.id, x, y, width: Math.ceil(best.width), height: Math.ceil(best.height), area: Math.ceil(best.width) * Math.ceil(best.height) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// In-page script: the elements index
+// ---------------------------------------------------------------------------
+
+/**
+ * Runs inside the page (serialised with toString(), so it may not close over anything):
+ * the contract's elements index plus the document dimensions and the overflow flag.
+ */
+function indexElements() {
+  const SELECTOR = "a, button, input, select, textarea, [role], h1, h2, h3, h4, h5, h6, img, label, table, [data-testid]";
+  const INPUT_ROLES = {
+    button: "button", submit: "button", reset: "button", image: "button",
+    checkbox: "checkbox", radio: "radio", range: "slider", number: "spinbutton", search: "searchbox",
+    email: "textbox", tel: "textbox", text: "textbox", url: "textbox", password: "textbox",
+  };
+  const TAG_ROLES = {
+    button: "button", textarea: "textbox", h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading",
+    h6: "heading", img: "img", table: "table", nav: "navigation", main: "main", form: "form", ul: "list", ol: "list",
+    li: "listitem", dialog: "dialog", article: "article", aside: "complementary",
+  };
+  const implicitRole = (el) => {
+    const tag = el.localName;
+    if (tag === "a") return el.hasAttribute("href") ? "link" : null;
+    if (tag === "input") return INPUT_ROLES[(el.getAttribute("type") ?? "text").toLowerCase()] ?? null;
+    if (tag === "select") return el.multiple || el.size > 1 ? "listbox" : "combobox";
+    return TAG_ROLES[tag] ?? null;
+  };
+  const clean = (text) => (text ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const cssEscape = (value) => (globalThis.CSS ? CSS.escape(value) : value.replace(/([^\w-])/g, "\\$1"));
+  const quote = (value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const accessibleName = (el) => {
+    const ariaLabel = clean(el.getAttribute("aria-label"));
+    if (ariaLabel) return ariaLabel;
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const text = clean(labelledBy.split(/\s+/).filter(Boolean).map((id) => (document.getElementById(id)?.textContent ?? "")).join(" "));
+      if (text) return text;
+    }
+    if (el.labels && el.labels.length) {
+      const label = clean(el.labels[0].textContent);
+      if (label) return label;
+    }
+    const tag = el.localName;
+    if (tag === "img") {
+      const alt = clean(el.getAttribute("alt"));
+      if (alt) return alt;
+    }
+    if (tag === "input") {
+      const value = clean(el.getAttribute("value"));
+      if (value && ["button", "submit", "reset"].includes(el.type)) return value;
+      const alt = clean(el.getAttribute("alt"));
+      if (alt) return alt;
+    }
+    const title = clean(el.getAttribute("title"));
+    if (title) return title;
+    return clean(el.innerText) || null;
+  };
+  // `#id`, `[data-testid="..."]`, else a `body > tag:nth-child(n) > ...` path up to the nearest id / data-testid anchor
+  const selectorFor = (el) => {
+    if (el.id) return "#" + cssEscape(el.id);
+    const testId = el.getAttribute("data-testid");
+    if (testId !== null) return `[data-testid=${quote(testId)}]`;
+    const parts = [];
+    for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+      if (cur.id) {
+        parts.unshift("#" + cssEscape(cur.id));
+        break;
+      }
+      const tid = cur.getAttribute("data-testid");
+      if (tid !== null) {
+        parts.unshift(`[data-testid=${quote(tid)}]`);
+        break;
+      }
+      const parent = cur.parentElement;
+      parts.unshift(
+        parent && parent.children.length > 1 && cur.localName !== "body"
+          ? `${cur.localName}:nth-child(${Array.prototype.indexOf.call(parent.children, cur) + 1})`
+          : cur.localName,
+      );
+    }
+    return parts.join(" > ");
+  };
+  const effectiveBackground = (el) => {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const bg = getComputedStyle(cur).backgroundColor;
+      if (bg && bg !== "transparent" && !/^rgba\(\s*0,\s*0,\s*0,\s*0\s*\)$/.test(bg)) return bg;
+    }
+    return "rgb(255, 255, 255)";
+  };
+  const doc = document.documentElement;
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  const elements = [];
+  for (const el of document.querySelectorAll(SELECTOR)) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden") continue;
+    elements.push({
+      index: elements.length + 1,
+      tag: el.localName,
+      role: el.getAttribute("role") || implicitRole(el),
+      name: accessibleName(el),
+      text: clean(el.textContent),
+      selector: selectorFor(el),
+      bbox: { x: Math.round(rect.x + scrollX), y: Math.round(rect.y + scrollY), width: Math.round(rect.width), height: Math.round(rect.height) },
+      visible: true,
+      scrollWidth: el.scrollWidth,
+      scrollHeight: el.scrollHeight,
+      clientWidth: el.clientWidth,
+      clientHeight: el.clientHeight,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      color: style.color,
+      backgroundColor: style.backgroundColor,
+      effectiveBackground: effectiveBackground(el),
+      broken: el.localName === "img" && el.complete && el.naturalWidth === 0,
+    });
+  }
+  return {
+    elements,
+    width: doc.scrollWidth,
+    height: doc.scrollHeight,
+    clientWidth: doc.clientWidth,
+    overflow: doc.scrollWidth > doc.clientWidth + 1,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Comparison
+// ---------------------------------------------------------------------------
+
+/** Summary row of one compared page or endpoint: findings by severity plus the number of changes. */
+function newSummary(kind, c) {
+  return {
+    id: kind === "page" ? `${c.page} ${captureName(c.viewport, c.theme, c.state, c.role)}` : `${c.endpoint}${c.role ? `.${c.role}` : ""}`,
+    kind,
+    status: "unchanged",
+    counts: { error: 0, warn: 0, info: 0, changes: 0 },
+  };
+}
+
+function summaryRow(row) {
+  const c = row.counts;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const parts = [];
+  if (c.error) parts.push(plural(c.error, "error"));
+  if (c.warn) parts.push(plural(c.warn, "warn"));
+  if (c.info) parts.push(plural(c.info, "info"));
+  if (c.changes) parts.push(plural(c.changes, "change"));
+  return { id: row.id, status: row.status, summary: parts.join(", ") };
+}
+
+const dims = (c) => (c && c.width !== null ? { width: c.width, height: c.height } : null);
+const percent = (ratio) => `${(ratio * 100).toFixed(ratio * 100 < 0.1 ? 2 : 1)}%`;
+
+function describeErrors(c) {
+  const parts = [];
+  if (c.httpStatus !== null) parts.push(`HTTP ${c.httpStatus}`);
+  if (c.errors.length > 0) parts.push(`${c.errors.length} page error(s): ${c.errors[0].slice(0, 200)}`);
+  return parts.join(", ") || "capture failed";
+}
+
+function comparePages({ ctx, pass, variant, base, cand }) {
+  const { settings, noise } = ctx;
+  const { pixelThreshold, minRegionArea } = settings.capture;
+  const suffix = variant?.suffix ?? "";
+  const pages = [];
+  /** name-loss findings by page/role/state/variant + lost lines -> their finding and the viewports it was seen on */
+  const nameLosses = new Map();
+  for (const c of cand.pages) {
+    const b = base.pages.find((x) => pageKey(x) === pageKey(c));
+    const combo = captureName(c.viewport, c.theme, c.state, c.role);
+    const location = `page ${c.page}${suffix} ${combo}`;
+    const row = newSummary("page", c);
+    pass.summary.push(row);
+    // page findings carry the capture they come from (viewport, theme, role, state) besides `page`
+    const add = (rule, message, opts = {}, at = location) => {
+      const f = Object.assign(finding(rule, at, message, { page: c.page + suffix, ...opts }), comboOf(c));
+      pass.findings.push(f);
+      row.counts[f.severity] += 1;
+      return f;
+    };
+    const page = {
+      id: c.page,
+      role: c.role,
+      viewport: c.viewport,
+      theme: c.theme,
+      state: c.state,
+      status: "unchanged",
+      pixelRatio: 0,
+      dimensions: { baseline: dims(b), candidate: dims(c) },
+      overflow: c.overflow,
+      regions: [],
+      noiseRegions: noise?.[pageKey(c)] ?? [],
+      aria: { added: [], removed: [], nameLosses: [] },
+    };
+    pages.push(page);
+    row.status = page.status;
+
+    // 1. broken: the candidate failed to load or reported errors; a broken page never passes
+    if (c.status === "error" || c.status === "broken") {
+      page.status = c.status;
+      page.error = describeErrors(c);
+      row.status = c.status;
+      add("diff.page.broken", `candidate page ${c.status}: ${describeErrors(c)}`, {
+        isNew: !(b && (b.status === "broken" || b.status === "error")),
+        snippet: c.errors.join("\n").slice(0, 500) || undefined,
+        fix: "Fix the app so the page loads without errors, then rerun the diff.",
+      });
+      if (c.status === "error") continue;
+    }
+    // 2. nothing to compare against
+    if (base.missing) {
+      page.status = "error";
+      page.error = "no baseline capture of this variant";
+      row.status = "error";
+      continue;
+    }
+    if (!b || b.status === "error" || !b.files.png) {
+      row.status = "error";
+      add("diff.no-baseline", "no baseline capture of this page to compare against", { severity: "info" });
+      continue;
+    }
+    // 3. responsive: wider than the viewport
+    if (c.overflow === true) {
+      const isNew = b.overflow !== true;
+      add("diff.page.horizontal-overflow", `page is wider than the viewport (scrollWidth ${c.width} > clientWidth ${c.clientWidth})`, {
+        severity: isNew ? "error" : "warn",
+        isNew,
+        fix: "Let the overflowing element shrink or wrap (min-width: 0, flex-wrap, max-width: 100%); never overflow-x: hidden on body.",
+      });
+    }
+    // 4. pixels and dimensions
+    const frozen = ctx.manifest.pages.find((p) => p.id === c.page)?.frozen === true;
+    page.frozen = frozen;
+    const pixel = diffImages(readPng(pass.dir.baseline, b.files.png), readPng(pass.dir.candidate, c.files.png), {
+      threshold: pixelThreshold,
+      minRegionArea,
+      exclude: page.noiseRegions,
+    });
+    const dimChange = c.width !== b.width || c.height !== b.height;
+    if (dimChange || !pixel.sameDimensions) {
+      page.status = "dimension-change";
+      row.status = page.status;
+      const message = `document size changed: ${b.width}x${b.height} -> ${c.width}x${c.height}`;
+      if (frozen) {
+        add("diff.page.frozen-changed", message, FROZEN_FIX);
+      } else {
+        add("diff.page.dimension-change", message, {
+          severity: "warn",
+          fix: "Find the element whose size changed and fix it, or list the change for review if it is intended.",
+        });
+      }
+    } else if (pixel.changedPixels > 0) {
+      page.status = "changed";
+      page.pixelRatio = pixel.diffRatio;
+      page.regions = regionsWithCrops({ ctx, pass, base: b, cand: c, variant, regions: pixel.regions });
+      row.status = page.status;
+      row.counts.changes += pixel.regions.length;
+      const message = `${pixel.regions.length} region${pixel.regions.length === 1 ? "" : "s"} differ from the baseline (${percent(pixel.diffRatio)} of pixels)`;
+      if (frozen) {
+        add("diff.page.frozen-changed", message, { ...FROZEN_FIX, snippet: page.regions.map((r) => `${r.id}: ${r.crops.annotated}`).join("\n") });
+      } else {
+        add("diff.page.changed", message, {
+          severity: "info",
+          snippet: page.regions.map((r) => `${r.id}: ${r.crops.annotated}`).join("\n"),
+          fix: "Open the crops and describe what changed; list it for review.",
+        });
+      }
+    }
+    // 5. accessibility tree
+    const aria = diffAriaSnapshots(
+      fs.readFileSync(path.join(pass.dir.baseline, b.files.aria), "utf8"),
+      fs.readFileSync(path.join(pass.dir.candidate, c.files.aria), "utf8"),
+    );
+    page.aria = aria;
+    if (aria.nameLosses.length > 0) {
+      // the same loss on several viewports of one page/role/state/variant is ONE finding that names them all
+      const lines = aria.nameLosses.map((l) => l.trim());
+      const key = `${pageKey({ ...c, viewport: "" })}\n${lines.join("\n")}`;
+      const seen = nameLosses.get(key);
+      if (seen) {
+        if (!seen.viewports.includes(c.viewport)) seen.viewports.push(c.viewport);
+        seen.finding.message = nameLossMessage(seen.viewports, lines);
+      } else {
+        const viewports = [c.viewport];
+        // the fingerprint comes from the viewport-less message, so it survives whatever the viewports are
+        const f = add("diff.aria.name-loss", nameLossMessage([], lines), {
+          snippet: aria.nameLosses.join("\n"),
+          fix: "Restore the label, aria-label or text of the element so assistive tech can announce it.",
+        }, `page ${c.page}${suffix}${c.state ? ` ${c.state}` : ""}${c.role ? `.${c.role}` : ""}`);
+        delete f.viewport;
+        f.viewports = viewports;
+        f.message = nameLossMessage(viewports, lines);
+        nameLosses.set(key, { finding: f, viewports });
+      }
+    }
+    if (aria.added.length > 0 || aria.removed.length > 0) {
+      add("diff.aria.structure-changed", `accessibility tree changed: ${aria.added.length} line(s) added, ${aria.removed.length} removed`, {
+        severity: "info",
+        snippet: [...aria.removed.map((l) => `- ${l.trim()}`), ...aria.added.map((l) => `+ ${l.trim()}`)].join("\n").slice(0, 1200),
+      });
+      row.counts.changes += aria.added.length + aria.removed.length;
+    }
+  }
+  return pages;
+}
+
+const nameLossMessage = (viewports, lines) =>
+  `${lines.length} element(s) lost their accessible name${viewports.length ? ` (${viewports.join(", ")})` : ""}: ${lines.join("; ")}`;
+
+const FROZEN_FIX = {
+  fix: "A human approved this page (frozen: true). Revert the change, or get the new design approved in a gold-only change.",
+};
+
+/**
+ * Regions with their crops (crops/[exp/<flag>/<variant>/]<page>/<combo>/<region>-{baseline,candidate,annotated}.png),
+ * `elementsFile` + `elementIndexes` (the candidate elements whose bbox intersects the region) and
+ * `baselineElementsFile` + `baselineElementIndexes` (the same for the baseline capture: the element a
+ * moved or removed control used to be).
+ */
+function regionsWithCrops({ ctx, pass, base, cand, variant, regions }) {
+  const { run } = ctx;
+  const combo = captureName(cand.viewport, cand.theme, cand.state, cand.role);
+  const cropDir = `crops/${variant ? `exp/${variant.experiment.flag}/${variant.variant}/` : ""}${cand.page}${variant?.suffix ?? ""}/${combo}`;
+  const images = {
+    baseline: readPng(pass.dir.baseline, base.files.png),
+    candidate: readPng(run.runDir, cand.files.png),
+  };
+  if (cand.files.annotated) images.annotated = readPng(run.runDir, cand.files.annotated);
+  const elements = readJson(path.join(run.runDir, cand.files.elements));
+  const baselineElementsFile = baselineFile(ctx, pass, base.files.elements);
+  const baselineElements = readJson(path.join(pass.dir.baseline, base.files.elements));
+  const inside = (list, region) => list.filter((el) => intersects(el.bbox, region)).map((el) => el.index);
+  return regions.map((region) => {
+    const crops = {};
+    for (const [name, image] of Object.entries(images)) {
+      crops[name] = `${cropDir}/${region.id}-${name}.png`;
+      writeBuffer(path.join(run.runDir, crops[name]), cropImage(image, region));
+    }
+    return {
+      ...region,
+      crops,
+      elementsFile: cand.files.elements,
+      elementIndexes: inside(elements, region),
+      baselineElementsFile,
+      baselineElementIndexes: inside(baselineElements, region),
+    };
+  });
+}
+
+/** Path of a baseline artifact relative to the run dir (absolute when the baseline is a dir outside of it). */
+function baselineFile(ctx, pass, file) {
+  const absolute = path.join(pass.dir.baseline, file);
+  if (pass.dir.baseline === path.join(ctx.run.runDir, "baseline")) return path.relative(ctx.run.runDir, absolute).split(path.sep).join("/");
+  return absolute;
+}
+
+function compareEndpoints({ ctx, pass, variant, base, cand }) {
+  const suffix = variant?.suffix ?? "";
+  const endpoints = [];
+  for (const c of cand.endpoints) {
+    const b = base.endpoints.find((x) => endpointKey(x) === endpointKey(c));
+    const location = `endpoint ${c.endpoint}${suffix}${c.role ? ` role ${c.role}` : ""}`;
+    const row = newSummary("endpoint", c);
+    pass.summary.push(row);
+    const entry = { id: c.endpoint, role: c.role, method: c.method, status: { baseline: b?.status ?? null, candidate: c.status }, changes: [] };
+    endpoints.push(entry);
+    const add = (rule, message, opts = {}) => {
+      const f = Object.assign(finding(rule, location, message, { endpoint: c.endpoint + suffix, ...opts }), { role: c.role });
+      pass.findings.push(f);
+      row.counts[f.severity] += 1;
+      return f;
+    };
+    if (c.skipped) {
+      entry.skipped = c.skipped;
+      row.status = "skipped";
+      add("diff.api.write-skipped", `${c.method} ${c.url} was not sent: ${c.skipped}`, { severity: "info", isNew: false });
+      continue;
+    }
+    if (base.missing) {
+      row.status = "error";
+      continue;
+    }
+    if (!b) {
+      row.status = "error";
+      add("diff.no-baseline", "no baseline capture of this endpoint to compare against", { severity: "info" });
+      continue;
+    }
+    const stored = (x) => ({ status: x.status, contentType: x.contentType, body: x.body, error: x.error, skipped: x.skipped });
+    const verdict = diffEndpoint(stored(b), stored(c), ctx.settings.capture.ignore.apiFields);
+    entry.changes = verdict.changes;
+    row.counts.changes = verdict.changes.length;
+    for (const rule of verdict.rules) {
+      const preExisting =
+        rule.rule === "diff.api.status-5xx" ? statusClass(b.status) === "5xx" : rule.rule === "diff.api.unreachable" ? b.status === null : false;
+      row.status = rule.severity === "error" ? "fail" : "changed";
+      add(rule.rule, rule.message, { severity: rule.severity, isNew: !preExisting, snippet: JSON.stringify(verdict.changes.slice(0, 5)) });
+    }
+  }
+  return endpoints;
+}
+
+function comparePerf({ ctx, pass, base, cand, perf }) {
+  const rows = [];
+  const byKey = new Map(base.pages.map((p) => [pageKey(p), p]));
+  for (const c of cand.pages) {
+    const b = byKey.get(pageKey(c));
+    if (!c.files.perf || !b?.files.perf) continue;
+    const baseline = readJson(path.join(pass.dir.baseline, b.files.perf));
+    const candidate = readJson(path.join(pass.dir.candidate, c.files.perf));
+    rows.push({ page: c.page, role: c.role, viewport: c.viewport, theme: c.theme, state: c.state, baseline, candidate });
+    const row = pass.summary.find((r) => r.kind === "page" && r.id === newSummary("page", c).id);
+    for (const rule of perfRules(baseline, candidate, perf)) {
+      const f = Object.assign(
+        finding(rule.rule, `page ${c.page} ${captureName(c.viewport, c.theme, c.state, c.role)} perf`, rule.message, { page: c.page, severity: rule.severity }),
+        comboOf(c),
+      );
+      pass.findings.push(f);
+      row.counts.warn += 1;
+    }
+  }
+  return rows;
+}
+
+/** Experiment delta: the variant candidate against the control candidate of the same build. */
+function compareDeltas({ ctx, control, pass, variant }) {
+  const { settings, noise } = ctx;
+  const { pixelThreshold, minRegionArea } = settings.capture;
+  const suffix = variant.suffix;
+  const deltas = [];
+  const findings = [];
+  for (const c of pass.capture.candidate.pages) {
+    const controlPage = control.capture.candidate.pages.find((x) => pageKey(x) === pageKey(c));
+    if (!controlPage || controlPage.status === "error" || c.status === "error") continue;
+    const combo = captureName(c.viewport, c.theme, c.state, c.role);
+    const mask = noise?.[pageKey(c)] ?? [];
+    const controlPng = readPng(ctx.run.runDir, controlPage.files.png);
+    const variantPng = readPng(ctx.run.runDir, c.files.png);
+    const pixel = diffImages(controlPng, variantPng, { threshold: pixelThreshold, minRegionArea, exclude: mask });
+    const delta = {
+      page: c.page,
+      role: c.role,
+      viewport: c.viewport,
+      theme: c.theme,
+      state: c.state,
+      status: pixel.sameDimensions ? (pixel.changedPixels > 0 ? "changed" : "unchanged") : "dimension-change",
+      pixelRatio: pixel.diffRatio,
+      noiseRegions: mask,
+      regions: [],
+    };
+    if (delta.status !== "unchanged") {
+      const cropDir = `crops/exp/${variant.experiment.flag}/${variant.variant}/${c.page}/${combo}`;
+      delta.regions = pixel.regions.map((region) => {
+        const crops = {};
+        for (const [name, image] of [["control", controlPng], ["variant", variantPng]]) {
+          crops[name] = `${cropDir}/${region.id}-${name}.png`;
+          writeBuffer(path.join(ctx.run.runDir, crops[name]), cropImage(image, region));
+        }
+        // crops.annotated is null here: eye sends the control and variant crops of a delta
+        return { id: region.id, x: region.x, y: region.y, width: region.width, height: region.height, crops, elementsFile: c.files.elements };
+      });
+      findings.push(
+        Object.assign(
+          finding(
+            "exp.delta",
+            `page ${c.page}${suffix} ${combo}`,
+            `variant ${variant.experiment.flag}:${variant.variant} differs from the control candidate: ${
+              delta.status === "dimension-change" ? "document size changed" : `${pixel.regions.length} region(s), ${percent(pixel.diffRatio)} of pixels`
+            }`,
+            {
+              severity: "info",
+              page: c.page + suffix,
+              snippet: delta.regions.map((r) => `${r.id}: ${r.crops.variant}`).join("\n"),
+              fix: "Open the control/variant crops and describe the difference for review.",
+            },
+          ),
+          comboOf(c),
+        ),
+      );
+    }
+    deltas.push(delta);
+  }
+  return { deltas, findings };
+}
+
+// ---------------------------------------------------------------------------
+// Start (only when run as a script; importing runDiff from another module must not execute it)
+// ---------------------------------------------------------------------------
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const code = await main();
+  process.exitCode = code;
+}

@@ -1,0 +1,1894 @@
+/**
+ * core.mjs — tests of the scripts lane: common.mjs, lint/*, openapi-diff.mjs, trace.mjs,
+ * guard.mjs, tests-runner.mjs, bombadil.mjs, check.mjs and report.mjs.
+ *
+ * Plain Node (node:assert), no runner, no dependency: exits 1 when a test fails.
+ *   node skills/goldberry-loop/tests/core.mjs
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createServer } from "node:net";
+import {
+  ArtifactError,
+  AttemptTracker,
+  CHECK_IDS,
+  DEFAULT_SETTINGS,
+  EXIT,
+  GitError,
+  LEVELS,
+  applyVariant,
+  fail,
+  failingAt,
+  finding,
+  finish,
+  fingerprint,
+  git,
+  karat,
+  karatBreakdown,
+  loadManifest,
+  manifestPath,
+  matchesGlob,
+  openRun,
+  parseArgs,
+  readArtifact,
+  resolveExperiments,
+  usage,
+  variantEnvFor,
+  walkFiles,
+  writeArtifact,
+  closeRun,
+} from "../scripts/common.mjs";
+import { RULE_IDS, activeRules, lintFile, lintText, markBaseline } from "../scripts/lint/index.mjs";
+import { loadTokens } from "../scripts/lint/colors.mjs";
+import { diffSpecs, discoverSpec, loadSpec, normalizeSpec, runOpenApi, schemaFields } from "../scripts/openapi-diff.mjs";
+import { parseAcceptance, parseComponents, parseStandard, runTrace, unitTestFiles, unitTestFor } from "../scripts/trace.mjs";
+import { classifyChangeset, runGuard, weakenedLines } from "../scripts/guard.mjs";
+import { missingConfig, runTestExperiments, runTests } from "../scripts/tests-runner.mjs";
+import { httpStatus } from "../scripts/serve.mjs";
+import { BOMBADIL_DEFAULT_ARGS, BOMBADIL_PLATFORMS, runBombadil } from "../scripts/bombadil.mjs";
+
+process.env.NO_COLOR = "1";
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPTS = path.resolve(HERE, "..", "scripts");
+const FIXTURES = path.join(HERE, "fixtures");
+
+// --- harness -------------------------------------------------------------------------------
+
+const tmp = [];
+const tmpDir = (prefix = "goldberry-") => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmp.push(dir);
+  return dir;
+};
+process.on("exit", () => {
+  for (const dir of tmp) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const results = [];
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push(true);
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    results.push(false);
+    const frames = String(err?.stack ?? "").split("\n");
+    console.log(`FAIL ${name}\n     ${[String(err?.message ?? err), ...frames.filter((l) => /^\s+at /.test(l)).slice(0, 3)].join("\n     ")}`);
+  }
+}
+const section = (title) => console.log(`\n# ${title}`);
+
+const read = (rel) => fs.readFileSync(path.join(FIXTURES, rel), "utf8");
+const write = (root, rel, content) => {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  return file;
+};
+const json = (root, rel, data) => write(root, rel, `${JSON.stringify(data, null, 2)}\n`);
+const readJson = (root, rel) => JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"));
+const lineOf = (text, needle) => {
+  const n = text.split("\n").findIndex((l) => l.includes(needle)) + 1;
+  assert.ok(n > 0, `fixture line with "${needle}"`);
+  return n;
+};
+/** Silences the scripts' stderr chatter for direct calls. */
+const quiet = (fn) => {
+  const original = process.stderr.write;
+  process.stderr.write = () => true;
+  try {
+    return fn();
+  } finally {
+    process.stderr.write = original;
+  }
+};
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "goldberry", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "goldberry", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+const gitIn = (root, args) => execFileSync("git", args, { cwd: root, env: GIT_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const initRepo = (root) => {
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root, env: GIT_ENV });
+  gitIn(root, ["config", "user.name", "goldberry"]);
+  gitIn(root, ["config", "user.email", "t@example.invalid"]);
+};
+const commit = (root, message) => {
+  gitIn(root, ["add", "-A"]);
+  gitIn(root, ["commit", "-q", "-m", message, "--no-gpg-sign"]);
+};
+const run = (args, { cwd = process.cwd(), env = {} } = {}) =>
+  spawnSync(process.execPath, args, { cwd, encoding: "utf8", env: { ...process.env, ...env } });
+
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+const waitReady = async (url) => {
+  for (let i = 0; i < 100 && (await httpStatus(url)) === null; i++) await new Promise((done) => setTimeout(done, 50));
+  assert.notEqual(await httpStatus(url), null, `${url} never answered`);
+};
+
+const CORE_FILES = ["common.mjs", "serve.mjs", "check.mjs", "report.mjs", "openapi-diff.mjs", "trace.mjs", "guard.mjs", "tests-runner.mjs", "bombadil.mjs", ...fs.readdirSync(path.join(SCRIPTS, "lint")).map((name) => `lint/${name}`)];
+/** Installs this lane's scripts the way goldberry-standard does (gold/scripts/). */
+const installScripts = (dir) => {
+  for (const rel of CORE_FILES) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.copyFileSync(path.join(SCRIPTS, rel), path.join(dir, rel));
+  }
+};
+const PROJECT_MANIFEST = {
+  version: 1,
+  settings: { tests: { playwrightCommand: null } },
+  roles: [],
+  pages: [
+    { id: "dashboard", path: "/", frozen: true },
+    { id: "login", path: "/login" },
+  ],
+  endpoints: [{ id: "me", method: "GET", path: "/api/me" }],
+  experiments: [{ flag: "new-nav", variants: ["A", "B"], param: "gbxp" }],
+};
+const CLEAN_GOLD = {
+  "gold/ACCEPTANCE.md": "## AX-001: manual example\n- Given a signed-in admin\n- Automation: manual: needs a real browser\n",
+  "gold/STANDARD.md": "## Invariants\n\n- INV-001: Every sign-in reaches the dashboard.\n  - Compiled: check\n",
+  "gold/DESIGN.md": "## Components\n\n### Button\n\n- default: accent fill.\n",
+  "gold/unit/button.test.tsx": 'import { it } from "vitest";\n\nit("renders", () => {});\n',
+};
+/** A temp git project with gold/ files and the scripts installed under gold/scripts. */
+const makeProject = ({ manifest = PROJECT_MANIFEST, files = CLEAN_GOLD } = {}) => {
+  const root = tmpDir("goldberry-e2e-");
+  initRepo(root);
+  json(root, "gold/manifest.json", manifest);
+  installScripts(path.join(root, "gold", "scripts"));
+  write(root, "src/App.tsx", 'export const App = () => <main className="bg-surface text-fg"><h1>Invoices</h1></main>;\n');
+  for (const [rel, content] of Object.entries(files)) write(root, rel, content);
+  commit(root, "initial");
+  return root;
+};
+const SLOP_FILE = 'export const Hero = () => (\n  <h1 className="bg-clip-text text-transparent bg-gradient-to-r from-gray-900 to-gray-100">Invoices</h1>\n);\n';
+const WARN_FILE = 'export const Close = () => <button type="button" className="outline-none">Close</button>;\n';
+
+// --- common: arguments and usage ---------------------------------------------------------------
+
+await test("parseArgs: long, =, short, combined bools, int, defaults, positionals, --", () => {
+  const spec = {
+    flags: {
+      base: { type: "string", short: "b" },
+      level: { type: "string", default: "standard" },
+      only: { type: "string", short: "o" },
+      run: { type: "string" },
+      reset: { type: "bool", short: "r" },
+      verbose: { type: "bool", short: "v" },
+      regions: { type: "int" },
+    },
+    positional: 1,
+  };
+  const a = parseArgs(["--base", "main", "--level=quick", "-o", "slop", "--run=r1", "-rv", "--regions", "5", "pos"], spec);
+  assert.deepEqual(a.values, { base: "main", level: "quick", only: "slop", run: "r1", reset: true, verbose: true, regions: 5, help: false });
+  assert.deepEqual(a.positional, ["pos"]);
+  assert.deepEqual(a.unknown, []);
+  assert.equal(a.help, false);
+  const b = quiet(() => parseArgs([], spec));
+  assert.equal(b.values.level, "standard");
+  assert.equal(b.values.base, undefined);
+  assert.equal(b.values.reset, false);
+  const c = quiet(() => parseArgs(["--reset=false", "--", "--not-a-flag", "x"], spec));
+  assert.equal(c.values.reset, false);
+  assert.deepEqual(c.positional, ["--not-a-flag"]);
+  assert.deepEqual(c.unknown, ['unexpected argument "x"']);
+});
+
+await test("parseArgs: unknown flags, missing values, bad ints are listed, never guessed", () => {
+  const spec = { flags: { run: { type: "string" }, regions: { type: "int" }, reset: { type: "bool" } } };
+  assert.deepEqual(quiet(() => parseArgs(["--run"], spec).unknown), ["--run needs a value"]);
+  assert.deepEqual(quiet(() => parseArgs(["--regions", "1.5"], spec).unknown), ['--regions expects an integer (got "1.5")']);
+  const c = quiet(() => parseArgs(["--bogus", "x", "--run", "r"], spec));
+  assert.deepEqual(c.unknown, ["--bogus"]);
+  assert.equal(c.values.run, "r");
+  assert.deepEqual(quiet(() => parseArgs(["--reset=maybe"], spec).unknown), ['--reset expects true or false (got "maybe")']);
+  assert.deepEqual(quiet(() => parseArgs(["stray"], spec).unknown), ['unexpected argument "stray"']);
+  assert.throws(() => parseArgs([], { flags: { x: { type: "float" } } }), TypeError);
+});
+
+await test("--help exits 0 with a flags table and >= 3 examples; an unknown flag exits 2 with error + usage", () => {
+  const help = run([path.join(SCRIPTS, "check.mjs"), "--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node gold\/scripts\/check\.mjs \[flags\]/);
+  assert.match(help.stdout, /-b, --base\s+string\s+git ref to compare against/);
+  assert.match(help.stdout, /-h, --help\s+bool\s+show this help and exit/);
+  assert.match(help.stdout, /Exit codes:/);
+  assert.ok((help.stdout.match(/node gold\/scripts\/check\.mjs --/g) ?? []).length >= 3, help.stdout);
+  const short = run([path.join(SCRIPTS, "report.mjs"), "-h"]);
+  assert.equal(short.status, 0);
+  assert.match(short.stdout, /Usage: node gold\/scripts\/report\.mjs \[flags\]/);
+  assert.match(short.stdout, /node gold\/scripts\/report\.mjs --format md --out gold\/comment\.md/);
+  const unknown = run([path.join(SCRIPTS, "check.mjs"), "--bogus"]);
+  assert.equal(unknown.status, EXIT.USAGE);
+  assert.match(unknown.stderr, /error: unknown flag --bogus/);
+  assert.match(unknown.stderr, /Usage: node gold\/scripts\/check\.mjs \[flags\]/);
+  const missing = run([path.join(SCRIPTS, "check.mjs"), "--run"]);
+  assert.equal(missing.status, EXIT.USAGE);
+  assert.match(missing.stderr, /error: --run needs a value/);
+});
+
+await test("usage(name, summary, spec, examples): one-line summary, flags table, at least three examples", () => {
+  const text = usage("demo", "Does one thing.", { flags: { base: { type: "string", meaning: "a ref" }, n: { type: "int" }, go: { type: "bool" } } });
+  assert.match(text, /Does one thing\./);
+  assert.match(text, /--base\s+string\s+\s+a ref/);
+  assert.ok((text.match(/node gold\/scripts\/demo\.mjs --/g) ?? []).length >= 3, text);
+  const given = usage("demo", "", { flags: { a: { type: "string" } } }, ["--a x --go", "--help"]);
+  assert.match(given, /node gold\/scripts\/demo\.mjs --a x --go/);
+  assert.equal(fail("boom"), EXIT.USAGE);
+});
+
+// --- common: manifest -------------------------------------------------------------------------
+
+await test("loadManifest: deep-merges settings in default order, keeps the inventory, warns on unknown keys", () => {
+  const root = tmpDir();
+  write(root, "gold/manifest.json", read("core/manifest.json"));
+  const m = quiet(() => loadManifest(root));
+  assert.deepEqual(Object.keys(m.settings).slice(0, -1), Object.keys(DEFAULT_SETTINGS));
+  assert.equal(Object.keys(m.settings).at(-1), "bogus", "unknown keys come after the known ones");
+  assert.deepEqual(Object.keys(m.settings.slop), Object.keys(DEFAULT_SETTINGS.slop));
+  assert.equal(m.settings.app.baseUrl, "http://localhost:3000");
+  assert.equal(m.settings.app.settleMs, 250);
+  assert.equal(m.settings.app.startCommand, null);
+  assert.equal(m.settings.app.readyTimeoutMs, 60000);
+  assert.deepEqual(m.settings.capture.viewports, DEFAULT_SETTINGS.capture.viewports);
+  assert.deepEqual(m.settings.slop.rules, { "slop.glow": "off", "placeholder-name": "warn" });
+  assert.equal(m.settings.attempts.max, 3);
+  assert.deepEqual(m.settings.bogus, { x: 1 });
+  assert.equal(m.roles[0].id, "admin");
+  assert.equal(m.pages[1].id, "login");
+  assert.equal(m.pages[0].frozen, true);
+  assert.equal(m.endpoints[0].path, "/api/me");
+  assert.equal(m.experiments[0].flag, "new-nav");
+  assert.equal(m.path, path.join(root, "gold", "manifest.json"));
+  for (const warning of ['unknown setting "settings.bogus"', 'unknown setting "settings.app.unknown"', 'unknown manifest key "extra"']) {
+    assert.ok(m.warnings.some((w) => w.includes(warning)), warning);
+  }
+  write(root, "gold/manifest.json", JSON.stringify({ version: 1, settings: { capture: { themes: ["light", "dark"] }, slop: { include: ["src/**/*.tsx"] } } }));
+  const n = quiet(() => loadManifest(root));
+  assert.deepEqual(n.settings.capture.themes, ["light", "dark"], "arrays replace");
+  assert.deepEqual(n.settings.slop.include, ["src/**/*.tsx"]);
+  assert.deepEqual(n.settings.slop.exclude, DEFAULT_SETTINGS.slop.exclude);
+  assert.deepEqual(n.settings.bombadil, { enabled: false, timeLimit: "5m", spec: "gold/properties.ts", args: [] });
+  assert.deepEqual(n.settings.phase, { enabled: false, skillDir: null, baseline: "phase-baseline.json", paths: ["src"] });
+  assert.deepEqual([n.roles, n.pages, n.endpoints, n.experiments], [[], [], [], []]);
+});
+
+await test("loadManifest: ConfigError on missing, broken, wrong-version and invalid manifests; GOLDBERRY_MANIFEST overrides the path", () => {
+  const root = tmpDir();
+  assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && /manifest not found/.test(e.message));
+  const cases = [
+    ["manifest-invalid.json", /settings\.attempts\.max must be a number \(got "2"\)/],
+    ["manifest-broken.json", /not valid JSON/],
+    ["manifest-v2.json", /version 2 is not supported/],
+    ["manifest-badlist.json", /pages must be an array/],
+  ];
+  for (const [file, pattern] of cases) {
+    process.env.GOLDBERRY_MANIFEST = path.join(FIXTURES, "core", file);
+    try {
+      assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && pattern.test(e.message), file);
+      assert.equal(manifestPath(root), path.join(FIXTURES, "core", file));
+    } finally {
+      delete process.env.GOLDBERRY_MANIFEST;
+    }
+  }
+  write(root, "gold/manifest.json", JSON.stringify({ version: 1, settings: { slop: { rules: { "slop.glow": "maybe" } } } }));
+  assert.throws(() => quiet(() => loadManifest(root)), /slop\.rules\.slop\.glow must be/);
+  write(root, "gold/manifest.json", JSON.stringify({ version: 1, settings: { vision: { primary: { provider: "nope" } } } }));
+  assert.throws(() => quiet(() => loadManifest(root)), /vision\.primary\.provider must be/);
+  write(root, "gold/manifest.json", JSON.stringify({ version: 1, settings: { bombadil: { timeLimit: "soon" } } }));
+  assert.throws(() => quiet(() => loadManifest(root)), /bombadil\.timeLimit must be/);
+  write(root, "gold/manifest.json", JSON.stringify({ version: 1, settings: { vision: { consensus: "either-flag" } } }));
+  assert.throws(() => quiet(() => loadManifest(root)), /vision\.consensus must be "both-flag" or "any-flag"/);
+  assert.equal(DEFAULT_SETTINGS.vision.primary.model, "zai/glm-5.4");
+  assert.equal(DEFAULT_SETTINGS.vision.primary.provider, "pi");
+  assert.equal(DEFAULT_SETTINGS.vision.primary.timeoutMs, 120000);
+  write(root, "gold/manifest.json", JSON.stringify({ version: 1, experiments: [{ flag: "x", variants: [], param: "p" }] }));
+  assert.throws(() => quiet(() => loadManifest(root)), /variants must be a non-empty array/);
+  assert.equal(manifestPath(root), path.join(root, "gold", "manifest.json"));
+});
+
+// --- common: run directories --------------------------------------------------------------------
+
+await test("openRun: --run flag, then GOLDBERRY_RUN_ID, then the newest open run (< 24 h), else a new run; closed runs are ignored", () => {
+  const root = tmpDir();
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const now = Date.now();
+  const make = (id, status, ageMs = 0) => {
+    json(root, `gold/runs/${id}/pipeline.json`, { runId: id, status });
+    const at = new Date(now - ageMs);
+    fs.utimesSync(path.join(root, "gold/runs", id), at, at);
+  };
+  make("r-old", "open", 25 * 3600e3);
+  make("r-closed", "closed");
+  make("r-newest", "open", 60e3);
+  const a = quiet(() => openRun(root, settings));
+  assert.equal(a.runId, "r-newest");
+  assert.equal(a.isNew, false);
+  assert.equal(a.base, null);
+  assert.equal(a.goldDir, "gold");
+  assert.equal(a.root, root);
+  assert.equal(a.runDir, path.join(root, "gold", "runs", "r-newest"));
+  process.env.GOLDBERRY_RUN_ID = "r-closed";
+  try {
+    const b = quiet(() => openRun(root, settings, { base: "main" }));
+    assert.equal(b.runId, "r-closed");
+    assert.equal(b.base, "main");
+    const c = quiet(() => openRun(root, settings, { runId: "r-flag" }));
+    assert.equal(c.runId, "r-flag", "the flag wins over the environment");
+    assert.equal(c.isNew, true);
+    assert.equal(readJson(root, "gold/runs/r-flag/pipeline.json").status, "open");
+  } finally {
+    delete process.env.GOLDBERRY_RUN_ID;
+  }
+  make("r-newest", "closed");
+  make("r-flag", "closed");
+  const before = fs.readdirSync(path.join(root, "gold/runs")).length;
+  const d = quiet(() => openRun(root, settings));
+  assert.equal(d.isNew, true);
+  assert.match(d.runId, /^\d{8}-\d{6}-[0-9a-f]{4}$/);
+  assert.equal(fs.readdirSync(path.join(root, "gold/runs")).length, before + 1);
+  const pipeline = readJson(root, `gold/runs/${d.runId}/pipeline.json`);
+  assert.deepEqual(Object.keys(pipeline), ["runId", "createdAt", "cwd", "headSha", "base", "status"]);
+  assert.throws(() => quiet(() => openRun(root, settings, { runId: "../x" })), (e) => e.name === "ConfigError" && /invalid run id/.test(e.message));
+});
+
+await test("writeArtifact/readArtifact/closeRun: pretty JSON, nested dirs, missing = undefined, corrupt = ArtifactError, re-run says redoing", () => {
+  const root = tmpDir();
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const run_ = quiet(() => openRun(root, settings, { runId: "artifacts" }));
+  writeArtifact(run_, "check.json", { a: 1 });
+  assert.equal(fs.readFileSync(path.join(run_.runDir, "check.json"), "utf8"), '{\n  "a": 1\n}\n');
+  writeArtifact(run_, "pages/a/b.png", Buffer.from([1, 2]));
+  assert.deepEqual([...fs.readFileSync(path.join(run_.runDir, "pages/a/b.png"))], [1, 2]);
+  writeArtifact(run_, "notes.txt", "hi");
+  assert.equal(readArtifact(run_, "notes.txt"), "hi");
+  assert.deepEqual(readArtifact(run_, "check.json"), { a: 1 });
+  assert.equal(readArtifact(run_, "missing.json"), undefined);
+  fs.writeFileSync(path.join(run_.runDir, "bad.json"), "{");
+  assert.throws(() => readArtifact(run_, "bad.json"), (e) => e.name === "ArtifactError");
+  assert.equal(quiet(() => writeArtifact(run_, "check.json", { a: 2 }, { done: "checked" })), path.join(run_.runDir, "check.json"));
+  closeRun(run_);
+  assert.equal(readJson(root, "gold/runs/artifacts/pipeline.json").status, "closed");
+  const next = quiet(() => openRun(root, settings));
+  assert.notEqual(next.runId, "artifacts");
+});
+
+await test("fingerprint is stable across digits and whitespace; finding() shape; failingAt", () => {
+  const a = fingerprint("slop.glow", "a.tsx:3", "glow 10px");
+  assert.equal(a, fingerprint("slop.glow", "a.tsx:3", "glow   20 px"));
+  assert.notEqual(a, fingerprint("slop.glow", "a.tsx:4", "glow 10px"));
+  assert.notEqual(a, fingerprint("slop.glassmorphism", "a.tsx:3", "glow 10px"));
+  assert.match(a, /^[0-9a-f]{40}$/);
+  const f = finding("slop.glow", "src/a.tsx:12", "box glow", { severity: "warn", snippet: "s", fix: "remove" });
+  assert.deepEqual(Object.keys(f), ["id", "source", "rule", "severity", "file", "line", "snippet", "message", "isNew", "fingerprint", "attempts", "status", "fix"]);
+  assert.equal(f.id, `slop.glow:${fingerprint("slop.glow", "src/a.tsx:12", "box glow").slice(0, 6)}`);
+  assert.equal(f.source, "slop");
+  assert.equal(f.file, "src/a.tsx");
+  assert.equal(f.line, 12);
+  assert.equal(f.isNew, true);
+  assert.equal(f.attempts, 0);
+  assert.equal(f.status, "open");
+  const g = finding("a11y.button-name", "dashboard", "x", { page: "dashboard", source: "a11y" });
+  assert.equal(g.source, "a11y");
+  assert.equal(g.page, "dashboard");
+  assert.equal(g.file, undefined);
+  assert.equal(g.severity, "error");
+  assert.equal(failingAt([f], "error"), false);
+  assert.equal(failingAt([f], "warn"), true);
+  assert.equal(failingAt([{ ...f, isNew: false }], "warn"), false, "a finding at base does not fail");
+  assert.equal(failingAt([{ severity: "info" }], "warn"), false);
+  assert.equal(failingAt([{ source: "eye", rule: "eye.spacing", severity: "error", isNew: true }], "error"), false, "vision output only flags (P1)");
+  assert.equal(failingAt([{ source: "diff", rule: "eye.spacing", severity: "error", isNew: true }], "error"), false, "an eye.* rule is review-only whatever the source field says");
+});
+
+await test("AttemptTracker: increment, resolve deletes, park at count > max, reset, persist, corrupt state is typed", () => {
+  const file = path.join(tmpDir(), "gold", "state.json");
+  const tracker = AttemptTracker.load(file, 2);
+  assert.equal(tracker.parked.length, 0);
+  const f1 = finding("slop.glow", "a.tsx:3", "x");
+  const f2 = finding("slop.glow", "b.tsx:3", "y");
+  const other = finding("tests.playwright-failed", "playwright", "z");
+  tracker.update([f1, f2, other], ["slop"]);
+  assert.equal(tracker.entry(f1.fingerprint).count, 1);
+  assert.equal(tracker.entry(f1.fingerprint).status, "open");
+  assert.equal(tracker.entry(other.fingerprint).count, 1, "counted even when its source is out of scope");
+  tracker.update([f1], ["slop"]);
+  assert.equal(tracker.entry(f1.fingerprint).count, 2);
+  assert.equal(tracker.entry(f1.fingerprint).status, "open", "max itself is still open");
+  assert.equal(tracker.entry(f2.fingerprint), null, "a resolved finding is deleted");
+  assert.ok(tracker.entry(other.fingerprint), "sources out of scope are never deleted");
+  tracker.update([f1], ["slop"]);
+  assert.equal(tracker.entry(f1.fingerprint).count, 3);
+  assert.equal(tracker.entry(f1.fingerprint).status, "parked");
+  assert.deepEqual(tracker.parked.map((p) => p.fingerprint), [f1.fingerprint]);
+  const saved = readJson(path.dirname(path.dirname(file)), "gold/state.json");
+  assert.deepEqual(Object.keys(saved), ["attempts"]);
+  assert.equal(saved.attempts[f1.fingerprint].count, 3);
+  assert.equal(saved.attempts[f1.fingerprint].status, "parked");
+  assert.equal(saved.attempts[f1.fingerprint].source, "slop");
+  assert.equal(AttemptTracker.load(file, 2).parked.length, 1, "state persists across loads");
+  const once = AttemptTracker.load(file, 1);
+  once.update([f1], ["slop"]);
+  once.update([f1], ["slop"]);
+  assert.equal(once.parked.length, 1, "parked stays parked while present");
+  once.update([], ["slop"]);
+  assert.equal(once.parked.length, 0);
+  once.reset();
+  assert.deepEqual(readJson(path.dirname(path.dirname(file)), "gold/state.json"), { attempts: {} });
+  fs.writeFileSync(file, "{nope");
+  assert.throws(() => AttemptTracker.load(file), (e) => e.name === "ArtifactError");
+});
+
+// --- common: git and files ---------------------------------------------------------------------
+
+await test("git.changedFiles: base...HEAD + staged + unstaged + untracked (deletions included); fileAtRef; worktrees; not a repo -> []", () => {
+  const root = tmpDir();
+  initRepo(root);
+  write(root, "a.txt", "1\n");
+  write(root, "src/keep.ts", "k\n");
+  commit(root, "c1");
+  gitIn(root, ["checkout", "-q", "-b", "feature"]);
+  write(root, "src/added.ts", "a\n");
+  write(root, "a.txt", "2\n");
+  commit(root, "c2");
+  write(root, "src/staged.ts", "s\n");
+  gitIn(root, ["add", "src/staged.ts"]);
+  write(root, "a.txt", "3\n");
+  write(root, "src/untracked.ts", "u\n");
+  fs.rmSync(path.join(root, "src/keep.ts"));
+  assert.deepEqual(git.changedFiles(root, "main"), ["a.txt", "src/added.ts", "src/keep.ts", "src/staged.ts", "src/untracked.ts"]);
+  assert.deepEqual(git.changedFiles(root), ["a.txt", "src/keep.ts", "src/staged.ts", "src/untracked.ts"]);
+  assert.equal(git.fileAtRef(root, "main", "a.txt"), "1\n");
+  assert.equal(git.fileAtRef(root, "HEAD", "a.txt"), "2\n");
+  assert.equal(git.fileAtRef(root, "main", "src/added.ts"), null);
+  assert.equal(git.currentBranch(root), "feature");
+  assert.match(git.headSha(root), /^[0-9a-f]{40}$/);
+  assert.equal(git.isRepo(root), true);
+  assert.throws(() => git.changedFiles(root, "nope"), (e) => e.name === "GitError" && /base ref not found/.test(e.message));
+  const plain = tmpDir();
+  write(plain, "x", "");
+  assert.deepEqual(git.changedFiles(plain, "main"), []);
+  assert.equal(git.headSha(plain), null);
+  assert.equal(git.fileAtRef(plain, "HEAD", "x"), null);
+  assert.equal(git.currentBranch(plain), null);
+  assert.equal(git.isRepo(plain), false);
+  const worktree = path.join(root, "wt");
+  const made = git.createWorktree(root, "main", worktree);
+  assert.equal(made.ok, true, made.error);
+  assert.equal(fs.readFileSync(path.join(worktree, "a.txt"), "utf8"), "1\n");
+  assert.equal(git.removeWorktree(root, worktree), true);
+  assert.equal(git.createWorktree(root, "nope", worktree).ok, false);
+});
+
+await test("walkFiles/matchesGlob: **, *, ?, classes, dot-files, pruned excludes, `**.field` matches the bare name", () => {
+  const cases = [
+    ["src/a.tsx", "**/*.tsx", true],
+    ["a.tsx", "**/*.tsx", true],
+    ["src/a.ts", "**/*.tsx", false],
+    ["node_modules/x/y.js", "**/node_modules/**", true],
+    ["gold/tests/a.spec.ts", "gold/tests/**", true],
+    ["gold/x/y", "gold", true],
+    ["a/b/c.txt", "a/**/c.txt", true],
+    ["a/c.txt", "a/**/c.txt", true],
+    ["x/a.txt", "?.txt", false],
+    ["a.txt", "?.txt", true],
+    ["a.Tx", "[a-z].Tx", true],
+    ["a.Tx", "[!a].Tx", false],
+    ["b.Tx", "[!a].Tx", true],
+    ["src/a.tsx", "*.tsx", false],
+    [".hidden/a.tsx", "**/*.tsx", true],
+    ["src/dist/a.js", "**/dist/**", true],
+    ["updatedAt", "**.updatedAt", true],
+    ["a.b.updatedAt", "**.updatedAt", true],
+    ["a/updatedAt", "**.updatedAt", true],
+    ["a.updatedX", "**.updatedAt", false],
+    ["myupdatedAt", "**.updatedAt", false],
+  ];
+  for (const [p, glob, want] of cases) assert.equal(matchesGlob(p, glob), want, `${p} ~ ${glob}`);
+  const root = tmpDir();
+  for (const rel of ["src/a.tsx", "src/b.css", "src/dist/x.js", "node_modules/pkg/y.js", "gold/tests/t.spec.ts", ".hidden/b.tsx", "src/.dot.tsx", "src/a.test.tsx", "README.md"]) write(root, rel, "x");
+  assert.deepEqual(walkFiles(root, DEFAULT_SETTINGS.slop.include, DEFAULT_SETTINGS.slop.exclude), [".hidden/b.tsx", "src/.dot.tsx", "src/a.test.tsx", "src/a.tsx", "src/b.css"]);
+  assert.deepEqual(walkFiles(root), [".hidden/b.tsx", "README.md", "gold/tests/t.spec.ts", "node_modules/pkg/y.js", "src/.dot.tsx", "src/a.test.tsx", "src/a.tsx", "src/b.css", "src/dist/x.js"]);
+  assert.deepEqual(walkFiles(root, [], ["src", "node_modules"]), [".hidden/b.tsx", "README.md", "gold/tests/t.spec.ts"]);
+});
+
+await test("karat: every deduction, every cap, the floor; eye and perf never deduct; options override", () => {
+  const k = (findings, opts) => karatBreakdown(findings, opts).karat;
+  const mk = (rule, severity = "error", extra = {}) => ({ rule, severity, isNew: true, source: rule.split(".")[0], ...extra });
+  const many = (n, rule, severity, extra) => Array.from({ length: n }, (_, i) => mk(rule, severity, { page: `p${i}`, ...extra }));
+  assert.equal(k([]), 24);
+  assert.equal(karat([]), 24);
+  assert.equal(k([mk("slop.glow")]), 23);
+  assert.equal(k(many(9, "slop.glow")), 18, "slop errors cap at 6");
+  assert.equal(k([mk("a11y.button-name")]), 23);
+  assert.equal(k([mk("a11y.color-contrast", "warn", { impact: "serious" })]), 23, "serious impact deducts whatever the severity");
+  assert.equal(k(many(9, "a11y.button-name")), 18, "a11y caps at 6");
+  assert.equal(k([mk("openapi.path.removed")]), 22);
+  assert.equal(k(many(6, "openapi.path.removed")), 16, "openapi caps at 8");
+  assert.equal(k([mk("tests.playwright-failed"), mk("tests.unit-failed")]), 20, "tests failing costs 4 once");
+  assert.equal(k([mk("guard.gold-and-app-mixed")]), 18);
+  assert.equal(k([mk("diff.page.frozen-changed", "error", { page: "dashboard" })], { frozenPages: ["dashboard"] }), 23);
+  assert.equal(k([mk("diff.page.pixel-changed", "error", { page: "dashboard" })], { frozenPages: ["dashboard"] }), 23);
+  assert.equal(k([mk("diff.page.pixel-changed", "info", { page: "login" })], { frozenPages: ["dashboard"] }), 24, "an unfrozen pixel change never deducts");
+  assert.equal(k([mk("diff.page.frozen-changed", "error", { page: "login" })], { frozenPages: ["dashboard"] }), 24);
+  assert.equal(k([mk("diff.page.frozen-changed", "error", { frozen: true })]), 23, "frozen on the finding counts without frozenPages");
+  assert.equal(k([mk("diff.page.broken", "error", { page: "login" })]), 23);
+  assert.equal(k(many(9, "diff.page.broken")), 18, "pixel/broken caps at 6");
+  assert.equal(k(many(6, "exp.parity-failed")), 20, "parity caps at 4");
+  assert.equal(k([mk("phase.setstate-in-raf")]), 23);
+  assert.equal(k(many(6, "phase.setstate-in-raf")), 20, "phase caps at 4");
+  assert.equal(k([mk("slop.glow", "error", { status: "parked" })]), 21, "a parked slop error deducts its 1 plus the parked 2");
+  assert.equal(k(many(9, "trace.ax-untested", "error", { status: "parked" })), 18, "parked caps at 6");
+  assert.equal(k([mk("eye.low-contrast", "error", { source: "eye" }), mk("diff.perf.lcp", "error", { source: "diff" }), mk("trace.ax-untested")]), 24, "eye, perf and trace never deduct");
+  assert.equal(k([{ ...mk("slop.glow"), isNew: false }]), 24, "a finding at base is not new");
+  assert.equal(karat([{ rule: "tests.playwright-failed", severity: "error" }], { testsFailed: false }), 24, "options override the derived booleans");
+  assert.equal(karat([{ rule: "x", severity: "error" }], { guardFailed: true }), 18);
+  const everything = [...many(9, "slop.glow"), ...many(9, "a11y.button-name"), ...many(6, "openapi.method.removed"), ...many(2, "tests.playwright-failed"), ...many(1, "guard.gold-and-app-mixed"), ...many(9, "diff.page.broken"), ...many(6, "exp.parity-failed"), ...many(6, "phase.x"), ...many(9, "trace.x", "error", { status: "parked" })];
+  assert.equal(k(everything), 0, "floor 0");
+  const breakdown = karatBreakdown([mk("slop.glow")]);
+  assert.deepEqual(breakdown.deductions.find((d) => d.item === "new slop errors"), { item: "new slop errors", count: 1, points: 1 });
+});
+
+await test("experiments helpers: resolve all/flags (ConfigError on none/unknown), variant URL, env", () => {
+  const experiments = [
+    { flag: "new-nav", variants: ["A", "B"], param: "gbxp" },
+    { flag: "alert-layout", variants: ["A", "B", "C"], param: "gbxp", header: "X-Experiment" },
+  ];
+  assert.deepEqual(resolveExperiments(undefined, experiments), []);
+  assert.deepEqual(resolveExperiments("all", experiments), experiments);
+  assert.deepEqual(resolveExperiments("alert-layout, new-nav,new-nav", experiments), [experiments[1], experiments[0]]);
+  assert.throws(() => resolveExperiments("all", []), (e) => e.name === "ConfigError" && /no experiments/.test(e.message));
+  assert.throws(() => resolveExperiments("nope", experiments), (e) => e.name === "ConfigError" && /"nope" is not in the manifest/.test(e.message));
+  assert.equal(applyVariant("http://x/y", experiments[0], "B"), "http://x/y?gbxp=new-nav:B");
+  assert.equal(applyVariant("http://x/y?z=1", experiments[0], "A"), "http://x/y?z=1&gbxp=new-nav:A");
+  assert.equal(applyVariant("http://x/y", { flag: "f", param: null }, "B"), "http://x/y?gbxp=f:B");
+  assert.deepEqual(variantEnvFor(experiments[0], "B"), { GOLDBERRY_VARIANT: "new-nav:B", GOLDBERRY_EXPERIMENT_FLAG: "new-nav", GOLDBERRY_EXPERIMENT_VARIANT: "B" });
+});
+
+// --- lint ----------------------------------------------------------------------------------------
+
+const SEVERITY = {
+  "slop.gradient-text": "error",
+  "slop.default-gradient": "error",
+  "slop.glassmorphism": "error",
+  "slop.glow": "error",
+  "slop.placeholder-name": "error",
+  "slop.lorem-ipsum": "error",
+  "slop.vague-error": "error",
+  "slop.generic-heading": "error",
+  "slop.emoji-in-ui": "error",
+  "slop.raw-color": "error",
+  "slop.heading-skip": "error",
+  "a11y.img-alt": "error",
+  "a11y.icon-button-name": "error",
+  "a11y.positive-tabindex": "error",
+  "a11y.outline-none": "warn",
+  "a11y.placeholder-as-label": "warn",
+  "slop.animated-layout": "warn",
+  "slop.parse-error": "warn",
+};
+const POSITIVE = {
+  "positive.tsx": {
+    6: ["slop.default-gradient", "slop.glassmorphism"],
+    7: ["slop.default-gradient", "slop.generic-heading", "slop.gradient-text"],
+    8: ["slop.generic-heading", "slop.heading-skip"],
+    9: ["slop.generic-heading", "slop.gradient-text"],
+    10: ["slop.placeholder-name"],
+    11: ["slop.lorem-ipsum"],
+    12: ["slop.vague-error"],
+    13: ["slop.emoji-in-ui"],
+    14: ["a11y.img-alt"],
+    16: ["a11y.icon-button-name"],
+    19: ["a11y.positive-tabindex"],
+    20: ["a11y.placeholder-as-label"],
+    24: ["a11y.outline-none"],
+    25: ["slop.glow"],
+    26: ["slop.animated-layout"],
+    27: ["slop.glow"],
+    28: ["slop.gradient-text"],
+    29: ["slop.default-gradient"],
+  },
+  "positive.css": {
+    3: ["slop.default-gradient"],
+    4: ["slop.gradient-text"],
+    8: ["slop.glassmorphism"],
+    11: ["slop.glow"],
+    12: ["slop.glow"],
+    13: ["slop.animated-layout"],
+    14: ["slop.animated-layout"],
+    16: ["slop.animated-layout"],
+    18: ["a11y.outline-none"],
+  },
+};
+
+await test("lint: every rule fires on the positive fixtures with file, line, severity, snippet and fix — and nothing else fires", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  assert.equal(rules.length, RULE_IDS.length - 1, "raw-color is off without a tokens file");
+  const found = Object.keys(POSITIVE).flatMap((file) => lintText(read(`lint/${file}`), file, settings, rules));
+  const expected = Object.entries(POSITIVE).flatMap(([file, lines]) => Object.entries(lines).flatMap(([line, ruleIds]) => ruleIds.map((rule) => `${file}:${line}:${rule}`)));
+  const actual = found.map((f) => `${f.file}:${f.line}:${f.rule}`);
+  assert.deepEqual([...actual].sort(), [...expected].sort());
+  for (const f of found) {
+    assert.equal(f.severity, SEVERITY[f.rule], f.rule);
+    assert.ok(f.fix.length > 10, `${f.rule} needs a one-line fix`);
+    assert.ok(f.snippet.length > 0, `${f.rule} needs a snippet`);
+    assert.ok(f.message.length > 0);
+  }
+  assert.deepEqual([...new Set(found.map((f) => f.rule))].sort(), RULE_IDS.filter((id) => id !== "slop.raw-color" && id !== "slop.parse-error").sort());
+});
+
+await test("lint: the negative fixtures produce no finding; parse-error for non-UTF-8; test and story files are not linted", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  for (const file of ["negative.tsx", "negative.css"]) assert.deepEqual(lintText(read(`lint/${file}`), file, settings, rules), [], file);
+  const root = tmpDir();
+  write(root, "broken.css", Buffer.from([0x2e, 0x61, 0x20, 0x7b, 0xff, 0xfe, 0x7d]));
+  write(root, "empty.css", "");
+  const broken = lintFile(root, "broken.css", settings, rules);
+  assert.equal(broken.linted, true);
+  assert.deepEqual(broken.findings.map((f) => f.rule), ["slop.parse-error"]);
+  assert.equal(broken.findings[0].severity, "warn");
+  assert.deepEqual(lintFile(root, "empty.css", settings, rules).findings, []);
+  assert.deepEqual(lintFile(root, "src/a.test.tsx", settings, rules), { findings: [], linted: false });
+  write(root, "src/a.stories.tsx", read("lint/positive.tsx"));
+  assert.equal(lintFile(root, "src/a.stories.tsx", settings, rules).linted, false);
+});
+
+await test("lint: rule overrides (off/warn/error, full or short id), allowEmoji, unknown rule -> ConfigError", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.slop.rules = { "slop.glow": "off", "generic-heading": "warn", "slop.heading-skip": "warn" };
+  settings.slop.allowEmoji = true;
+  const rules = activeRules(settings);
+  const byId = Object.fromEntries(rules.map((rule) => [rule.id, rule]));
+  assert.equal(byId["slop.glow"], undefined);
+  assert.equal(byId["slop.generic-heading"].severity, "warn");
+  assert.equal(byId["slop.heading-skip"].severity, "warn");
+  assert.equal(byId["slop.emoji-in-ui"], undefined, "allowEmoji turns the rule off");
+  assert.equal(byId["slop.lorem-ipsum"].severity, "error");
+  settings.slop.rules = { "slop.emoji-in-ui": "error" };
+  assert.ok(activeRules(settings).some((rule) => rule.id === "slop.emoji-in-ui"), "an explicit override beats allowEmoji");
+  settings.slop.rules = { "slop.nope": "off" };
+  assert.throws(() => activeRules(settings), (e) => e.name === "ConfigError" && /unknown rule "slop.nope"/.test(e.message));
+  settings.slop.rules = { glow: "warn" };
+  assert.equal(activeRules(settings).find((rule) => rule.id === "slop.glow").severity, "warn");
+});
+
+await test("lint: raw-color only with a tokens file; CSS-variable tokens (any casing, alpha ignored); references are not colours", () => {
+  const root = tmpDir();
+  write(root, "tokens.css", read("lint/tokens.css"));
+  write(root, "raw-color.tsx", read("lint/raw-color.tsx"));
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  assert.equal(activeRules(settings).some((rule) => rule.id === "slop.raw-color"), false, "no tokens file -> the rule is off");
+  settings.slop.tokensFile = "tokens.css";
+  const rules = activeRules(settings);
+  const tokens = loadTokens(root, "tokens.css");
+  assert.deepEqual([...tokens].sort(), ["#1a52b3", "#1f5fd0", "#f7f8fa", "rgb(15,20,26)"]);
+  const found = lintFile(root, "raw-color.tsx", settings, rules, tokens).findings;
+  const raw = found.filter((f) => f.rule === "slop.raw-color");
+  assert.deepEqual(raw.map((f) => f.line), [4, 6, 7]);
+  assert.match(raw[0].message, /#ffffff/);
+  assert.ok(!raw[0].message.includes("#1f5fd0"), "a token colour is not raw");
+  assert.match(raw[1].message, /hsl\(217, 91%, 60%\)/);
+  assert.match(raw[2].message, /rgb\(1, 2, 3\)/);
+  assert.ok(!raw[2].message.includes("rgba(15"), "alpha does not matter for the token match");
+  assert.equal(found.filter((f) => f.rule !== "slop.raw-color").length, 0);
+  settings.slop.tokensFile = "missing.css";
+  assert.throws(() => loadTokens(root, "missing.css"), (e) => e.name === "ConfigError" && /missing file/.test(e.message));
+});
+
+await test("slop baseline in a temp repo: a finding at base is isNew:false even when its line moved; extra occurrences are new", () => {
+  const root = tmpDir();
+  initRepo(root);
+  write(root, "src/Hero.tsx", 'export const Hero = () => (\n  <h1 className="bg-clip-text text-transparent bg-gradient-to-r">A</h1>\n  <p>John Doe</p>\n  <p>fine</p>\n);\n');
+  commit(root, "base");
+  write(root, "src/Hero.tsx", '// a new comment shifts everything down\nexport const Hero = () => (\n  <h1 className="bg-clip-text text-transparent bg-gradient-to-r">A</h1>\n  <p>John Doe</p>\n  <p>Jane Doe</p>\n  <p>John Doe</p>\n);\n');
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const found = lintFile(root, "src/Hero.tsx", settings, rules).findings;
+  assert.deepEqual(found.map((f) => `${f.line}:${f.rule}`), ["3:slop.gradient-text", "4:slop.placeholder-name", "5:slop.placeholder-name", "6:slop.placeholder-name"]);
+  markBaseline(found, lintText(git.fileAtRef(root, "HEAD", "src/Hero.tsx"), "src/Hero.tsx", settings, rules));
+  assert.deepEqual(found.map((f) => f.isNew), [false, false, true, true]);
+  assert.equal(failingAt(found, "error"), true);
+  const onlyOld = found.filter((f) => !f.isNew);
+  assert.equal(failingAt(onlyOld, "error"), false, "findings at base do not fail");
+});
+
+// --- openapi -------------------------------------------------------------------------------------
+
+const BASE_SPEC = JSON.parse(read("openapi/base.json"));
+const mutate = (change) => {
+  const candidate = structuredClone(BASE_SPEC);
+  change(candidate);
+  return candidate;
+};
+
+await test("openapi: one breaking rule per mutation (13), all errors with endpoint and fix", () => {
+  const cases = [
+    ["openapi.path.removed", (c) => delete c.paths["/health"]],
+    ["openapi.method.removed", (c) => delete c.paths["/users"].delete],
+    ["openapi.response.removed", (c) => delete c.paths["/users"].delete.responses["204"]],
+    ["openapi.param.added-required", (c) => c.paths["/users"].get.parameters.push({ name: "dryRun", in: "query", required: true, schema: { type: "boolean" } })],
+    ["openapi.param.became-required", (c) => {
+      c.paths["/users"].get.parameters[0].required = true;
+    }],
+    ["openapi.param.type-changed", (c) => {
+      c.paths["/users"].get.parameters[0].schema.type = "string";
+    }],
+    ["openapi.param.enum-narrowed", (c) => {
+      c.paths["/users"].get.parameters[1].schema.enum = ["active"];
+    }],
+    ["openapi.request.field-removed", (c) => delete c.components.schemas.NewUser.properties.name],
+    ["openapi.request.field.became-required", (c) => c.components.schemas.NewUser.required.push("name")],
+    ["openapi.request.field.type-changed", (c) => {
+      c.components.schemas.NewUser.properties.email.type = "integer";
+    }],
+    ["openapi.request.field.enum-narrowed", (c) => {
+      c.components.schemas.NewUser.properties.status.enum = ["active"];
+    }],
+    ["openapi.response.field.removed", (c) => delete c.components.schemas.User.properties.name, ["openapi.request.field-removed"]],
+    ["openapi.response.field.type-changed", (c) => {
+      c.components.schemas.User.properties.id.type = "integer";
+    }, ["openapi.request.field.type-changed"]],
+  ];
+  for (const [rule, change, alsoAllowed = []] of cases) {
+    const found = diffSpecs(BASE_SPEC, mutate(change));
+    const errors = found.filter((f) => f.severity === "error");
+    assert.ok(errors.some((f) => f.rule === rule), `${rule}: got ${found.map((f) => f.rule).join(", ")}`);
+    assert.ok(errors.every((f) => f.rule === rule || alsoAllowed.includes(f.rule)), `${rule}: unexpected ${errors.map((f) => f.rule).join(", ")}`);
+    for (const f of errors.filter((x) => x.rule === rule)) {
+      assert.match(f.endpoint, /^[A-Z]+ \/./);
+      if (!/\.(?:path|method)\./.test(rule)) assert.ok(f.pointer.length > 0);
+      assert.ok(f.fix.length > 10);
+    }
+  }
+  assert.deepEqual(diffSpecs(BASE_SPEC, structuredClone(BASE_SPEC)), []);
+});
+
+await test("openapi: non-breaking changes are info and never fail", () => {
+  const candidate = mutate((c) => {
+    c.paths["/users"].get.parameters.push({ name: "cursor", in: "query", required: false, schema: { type: "string" } });
+    c.components.schemas.NewUser.properties.nickname = { type: "string" };
+    c.components.schemas.User.properties.lastSeen = { type: "string" };
+    c.paths["/users"].get.parameters[1].schema.enum.push("archived");
+    c.paths["/users"].get.summary = "List every user";
+    c.components.schemas.NewUser.properties.email.type = ["string", "null"];
+    c.paths["/users"].get.responses["206"] = { description: "partial" };
+    c.paths["/status"] = { get: { responses: { "200": { description: "ok" } } } };
+    c.paths["/users/{id}"].put = { responses: { "200": { description: "replaced" } } };
+    delete c.paths["/users"].get.responses["401"];
+  });
+  const found = diffSpecs(BASE_SPEC, candidate);
+  for (const rule of ["openapi.param.added-optional", "openapi.request.field.added", "openapi.response.field.added", "openapi.param.enum-extended", "openapi.description.changed", "openapi.response.added", "openapi.path.added", "openapi.method.added", "openapi.response.removed-non-2xx"]) {
+    assert.ok(found.some((f) => f.rule === rule), `${rule}: got ${found.map((f) => f.rule).join(", ")}`);
+  }
+  assert.equal(found.filter((f) => f.severity === "error").length, 0, found.map((f) => f.rule).join(", "));
+  assert.ok(!found.some((f) => f.rule === "openapi.request.field.type-changed"), "a widened request type is not breaking");
+  assert.ok(found.every((f) => f.severity === "info"));
+});
+
+await test("openapi: Swagger 2.0 (definitions, body/formData params, type and enum on the parameter)", () => {
+  const found = diffSpecs(JSON.parse(read("openapi/swagger2-base.json")), JSON.parse(read("openapi/swagger2-candidate.json")));
+  assert.deepEqual(
+    found.filter((f) => f.severity === "error").map((f) => `${f.rule}@${f.endpoint}`).sort(),
+    [
+      "openapi.param.became-required@GET /orders",
+      "openapi.param.type-changed@GET /orders",
+      "openapi.request.field.became-required@POST /orders",
+      "openapi.request.field.enum-narrowed@POST /orders",
+      "openapi.response.field.removed@GET /orders",
+      "openapi.response.field.removed@POST /orders",
+    ],
+  );
+  assert.equal(found.find((f) => f.rule === "openapi.response.field.removed" && f.endpoint === "GET /orders").pointer, "responses[200].items[].note");
+  const ops = normalizeSpec(JSON.parse(read("openapi/swagger2-base.json")));
+  assert.deepEqual(ops.map((op) => op.id), ["GET /orders", "POST /orders"]);
+  assert.deepEqual(ops[1].request, { $ref: "#/definitions/NewOrder" }, "the body parameter's schema is kept as written");
+});
+
+await test("openapi: local $ref chains (components, arrays, allOf, nested) resolve; external refs are reported; circular refs terminate", () => {
+  const candidate = mutate((c) => {
+    delete c.components.schemas.Address.properties.zip;
+    c.components.schemas.Role.properties.level.type = "string";
+    c.components.schemas.UserPatch.allOf[1].properties.reason = { type: "number" };
+    c.components.schemas.Loop = { type: "object", properties: { next: { $ref: "#/components/schemas/Loop" }, self: { $ref: "#/components/schemas/Loop" } } };
+    c.components.schemas.User.properties.loop = { $ref: "#/components/schemas/Loop" };
+    c.components.schemas.User.properties.external = { $ref: "./other.yaml#/Thing" };
+  });
+  const fields = schemaFields(candidate, { $ref: "#/components/schemas/UserList" });
+  assert.ok(fields.has("items[].address.city") && fields.has("items[].loop.next") && fields.has("items[].loop.self"), [...fields.keys()].join(", "));
+  assert.equal(fields.has("items[].loop.next.next"), false, "a circular ref is not expanded forever");
+  const found = diffSpecs(BASE_SPEC, candidate);
+  const byRule = (rule) => found.filter((f) => f.rule === rule);
+  assert.deepEqual(byRule("openapi.response.field.removed").map((f) => `${f.endpoint} ${f.pointer}`), ["GET /users responses[200].items[].address.zip", "GET /users/{id} responses[200].address.zip", "PATCH /users/{id} responses[200].address.zip", "POST /users responses[201].address.zip"]);
+  assert.ok(byRule("openapi.response.field.type-changed").some((f) => f.pointer === "responses[200].items[].roles[].level"));
+  assert.ok(byRule("openapi.request.field.type-changed").some((f) => f.endpoint === "PATCH /users/{id}" && f.pointer === "requestBody.reason"), "allOf branches merge into the request body");
+  assert.equal(byRule("openapi.ref-external").length, 1);
+  assert.match(byRule("openapi.ref-external")[0].message, /\.\/other\.yaml#\/Thing/);
+  assert.equal(byRule("openapi.ref-external")[0].severity, "info");
+  const dangling = { openapi: "3.0.0", paths: { "/a": { get: { responses: { "200": { description: "ok", content: { "application/json": { schema: { $ref: "#/components/schemas/Missing" } } } } } } } } };
+  assert.throws(() => diffSpecs(dangling, dangling), (e) => e.name === "ConfigError" && /\$ref "#\/components\/schemas\/Missing" does not resolve/.test(e.message));
+});
+
+await test("openapi: discovery order, YAML without the project's yaml package, runOpenApi against --base, explicit paths, invalid JSON", () => {
+  const root = tmpDir();
+  assert.equal(discoverSpec(root), null);
+  write(root, "docs/openapi.yaml", read("openapi/openapi.yaml"));
+  assert.equal(discoverSpec(root), "docs/openapi.yaml");
+  write(root, "openapi.json", "{}");
+  assert.equal(discoverSpec(root), "openapi.json");
+  fs.rmSync(path.join(root, "openapi.json"));
+  write(root, "swagger.json", "{}");
+  assert.equal(discoverSpec(root), "swagger.json");
+  fs.rmSync(path.join(root, "swagger.json"));
+  write(root, "openapi/v1.json", "{}");
+  assert.equal(discoverSpec(root), "openapi/v1.json");
+  const yaml = loadSpec(root, "docs/openapi.yaml");
+  assert.match(yaml.unsupported, /project's own yaml package/);
+  assert.throws(() => loadSpec(root, "openapi/v1.json"), (e) => e.name === "ConfigError" && /neither "openapi" nor "swagger"/.test(e.message));
+
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.openapi.candidate = "docs/openapi.yaml";
+  settings.openapi.baseline = "docs/openapi.yaml";
+  const unsupported = runOpenApi(root, settings);
+  assert.equal(unsupported.status, "skipped");
+  assert.match(unsupported.reason, /docs\/openapi\.yaml is YAML/);
+  assert.deepEqual(unsupported.findings.map((f) => f.rule), ["openapi.yaml-unsupported"]);
+  assert.equal(unsupported.findings[0].severity, "warn");
+
+  settings.openapi.candidate = null;
+  settings.openapi.baseline = null;
+  fs.rmSync(path.join(root, "openapi/v1.json"));
+  fs.rmSync(path.join(root, "docs/openapi.yaml"));
+  const noBaseline = runOpenApi(root, settings);
+  assert.match(noBaseline.reason, /no OpenAPI document found/);
+  write(root, "openapi.json", JSON.stringify(BASE_SPEC));
+  assert.match(runOpenApi(root, settings).reason, /no baseline/);
+  initRepo(root);
+  commit(root, "spec");
+  write(root, "openapi.json", JSON.stringify(mutate((c) => delete c.paths["/health"])));
+  const r = runOpenApi(root, settings, { base: "HEAD" });
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.findings.map((f) => f.rule), ["openapi.path.removed"]);
+  assert.equal(r.findings[0].severity, "error");
+  assert.equal(r.findings[0].source, "openapi");
+  assert.equal(r.findings[0].endpoint, "GET /health");
+  assert.equal(r.findings[0].fingerprint.length, 40);
+  assert.match(r.summary, /openapi\.json vs HEAD: 1 breaking, 0 informational/);
+  assert.equal(runOpenApi(root, settings, { base: "HEAD", failOn: "warn" }).status, "fail");
+  write(root, "openapi.json", JSON.stringify(BASE_SPEC));
+  assert.equal(runOpenApi(root, settings, { base: "HEAD" }).status, "pass");
+  assert.equal(runOpenApi(root, settings).status, "skipped", "without --base and baseline there is nothing to compare");
+  settings.openapi.baseline = "base.json";
+  write(root, "base.json", JSON.stringify(BASE_SPEC));
+  write(root, "openapi.json", JSON.stringify(mutate((c) => delete c.paths["/health"])));
+  settings.openapi.candidate = "openapi.json";
+  const explicit = runOpenApi(root, settings);
+  assert.deepEqual(explicit.findings.map((f) => f.rule), ["openapi.path.removed"], "explicit candidate and baseline paths need no git");
+  settings.openapi.candidate = "base.json";
+  assert.match(runOpenApi(root, settings).reason, /baseline equals the candidate path/);
+  settings.openapi.candidate = "openapi.json";
+  fs.writeFileSync(path.join(root, "openapi.json"), "{broken");
+  assert.throws(() => runOpenApi(root, settings, { base: "HEAD" }), (e) => e.name === "ConfigError" && /not valid JSON/.test(e.message));
+});
+
+// --- trace ----------------------------------------------------------------------------------------
+
+await test("trace: acceptance, standard and component rules with coverage numbers", () => {
+  const root = tmpDir();
+  for (const rel of ["ACCEPTANCE.md", "STANDARD.md", "DESIGN.md", "tests/acceptance.spec.ts", "unit/button.test.tsx", "unit/input.test.tsx", "unit/data-table.test.tsx", "unit/table.test.tsx"]) write(root, `gold/${rel}`, read(`trace/${rel}`));
+  const r = runTrace(root);
+  const at = (rel, needle) => lineOf(read(`trace/${rel}`), needle);
+  const found = (rule) => r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}:${f.line}`);
+  assert.deepEqual(found("trace.acceptance-unautomated"), ["## AX-002", "## AX-003", "### AX-004"].map((needle) => `gold/ACCEPTANCE.md:${at("ACCEPTANCE.md", needle)}`));
+  assert.deepEqual(found("trace.acceptance-no-automation"), [`gold/ACCEPTANCE.md:${at("ACCEPTANCE.md", "## AX-007")}`]);
+  assert.deepEqual(found("trace.needs-decision"), [`gold/ACCEPTANCE.md:${at("ACCEPTANCE.md", "## AX-006")}`]);
+  assert.deepEqual(found("trace.standard-uncompiled"), [`gold/STANDARD.md:${at("STANDARD.md", "- INV-003")}`]);
+  assert.deepEqual(found("trace.component-without-unit-test"), [`gold/DESIGN.md:${at("DESIGN.md", "### Nav Bar")}`]);
+  assert.match(r.findings.find((f) => f.rule === "trace.component-without-unit-test").message, /"Nav Bar"/);
+  assert.equal(r.findings.find((f) => f.rule === "trace.acceptance-unautomated").severity, "error");
+  assert.equal(r.findings.find((f) => f.rule === "trace.acceptance-no-automation").severity, "warn");
+  assert.equal(r.findings.find((f) => f.rule === "trace.needs-decision").severity, "warn");
+  assert.equal(r.findings.find((f) => f.rule === "trace.standard-uncompiled").severity, "warn");
+  assert.equal(r.findings.find((f) => f.rule === "trace.component-without-unit-test").severity, "warn");
+  assert.equal(r.findings.find((f) => f.rule === "trace.acceptance-unautomated").source, "trace");
+  assert.deepEqual(r.coverage.acceptance, { total: 7, automated: 1, manual: 1, needsDecision: 1, noAutomation: 1, unautomated: 3 });
+  assert.deepEqual(r.coverage.standard, { total: 7, compiled: 3, manual: 3, uncompiled: 1 });
+  assert.deepEqual(r.coverage.components, { total: 4, unitTested: 3 });
+  assert.equal(r.status, "fail");
+  assert.equal(runTrace(root, { failOn: "warn" }).status, "fail");
+  assert.deepEqual(r.skipped, []);
+  assert.match(r.summary, /acceptance 1\/7 automated \(1 manual, 1 needs-decision, 4 unautomated\); standard 3\/7 compiled \(3 manual, 1 unclassified\); components 3\/4 unit-tested/);
+});
+
+await test("trace: legacy `## 4. Component Stylings`, missing gold/unit skips components, word-wise unit-test names, nothing -> skipped", () => {
+  assert.deepEqual(parseComponents("## 4. Component Stylings\n\n### Button\n### Tab\n\n## 5. Layout\n### Nope").map((c) => c.name), ["Button", "Tab"]);
+  assert.deepEqual(parseComponents("## Components\n### Nav\n").map((c) => c.name), ["Nav"]);
+  assert.equal(parseComponents("## Overview\n### X"), null);
+  assert.deepEqual(parseAcceptance("## AX-001: a\n- Automation: `gold/tests/a.spec.ts`\n### AX-002: b\n- Automation: manual: why\n## Other\n- Automation: gold/tests/x.spec.ts\n").map((x) => [x.id, x.automation.kind, x.automation.target]), [["AX-001", "test", "gold/tests/a.spec.ts"], ["AX-002", "manual", null]]);
+  assert.deepEqual(parseStandard("## Security\n\n- SEC-001: a.\n  - Compiled: `check`\n- SEC-002: b.\n  - Manual: why\n- SEC-003: c.\n- SEC-004: d.\n  - Compiled:\n").map((x) => [x.id, x.status]), [["SEC-001", "compiled"], ["SEC-002", "manual"], ["SEC-003", "uncompiled"], ["SEC-004", "uncompiled"]]);
+  const root = tmpDir();
+  write(root, "gold/ACCEPTANCE.md", CLEAN_GOLD["gold/ACCEPTANCE.md"]);
+  write(root, "gold/DESIGN.md", "## 4. Component Stylings\n\n### Tab\n### Data Grid\n");
+  const r = runTrace(root);
+  assert.ok(r.skipped.some((s) => s.id === "components" && /gold\/unit does not exist/.test(s.reason)), JSON.stringify(r.skipped));
+  assert.equal(r.coverage.components, null);
+  assert.ok(!r.findings.some((f) => f.rule === "trace.component-without-unit-test"));
+  assert.ok(r.skipped.some((s) => s.id === "standard" && /STANDARD\.md not found/.test(s.reason)));
+  write(root, "gold/unit/table.test.tsx", "x");
+  write(root, "gold/unit/v2/DataGrid.spec.ts", "x");
+  const files = unitTestFiles(root);
+  assert.deepEqual(files.map((f) => f.file), ["gold/unit/table.test.tsx", "gold/unit/v2/DataGrid.spec.ts"]);
+  assert.equal(unitTestFor("Tab", files), null, "Tab is not covered by table.test.tsx");
+  assert.equal(unitTestFor("Data Grid", files), "gold/unit/v2/DataGrid.spec.ts");
+  assert.equal(unitTestFor("DataGrid", files), "gold/unit/v2/DataGrid.spec.ts");
+  const full = runTrace(root);
+  assert.deepEqual(full.findings.map((f) => f.rule), ["trace.component-without-unit-test"]);
+  assert.deepEqual(full.coverage.components, { total: 2, unitTested: 1 });
+  assert.equal(unitTestFiles(tmpDir()), null);
+  const none = runTrace(tmpDir());
+  assert.equal(none.status, "skipped");
+  assert.deepEqual(none.findings, []);
+  assert.equal(none.coverage.acceptance, null);
+});
+
+// --- guard ---------------------------------------------------------------------------------------
+
+await test("guard: mixed changeset fails; gold-only and app-only pass; runtime files are ignored; weakened tests fail", () => {
+  const root = tmpDir();
+  initRepo(root);
+  write(root, "app/a.ts", "1\n");
+  write(root, "gold/tests/a.spec.ts", "test('x', () => {});\n");
+  commit(root, "c1");
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  write(root, "app/b.ts", "2\n");
+  assert.equal(runGuard(root, settings).status, "pass", "app-only");
+  gitIn(root, ["add", "-A"]);
+  write(root, "gold/tests/b.spec.ts", "test('y', () => {});\n");
+  const mixed = runGuard(root, settings);
+  assert.equal(mixed.status, "fail");
+  assert.equal(mixed.findings[0].rule, "guard.gold-and-app-mixed");
+  assert.equal(mixed.findings[0].severity, "error");
+  assert.equal(mixed.findings[0].source, "guard");
+  assert.deepEqual(mixed.changeset.app, ["app/b.ts"]);
+  assert.ok(mixed.changeset.protected.includes("gold/tests/b.spec.ts"));
+  gitIn(root, ["reset", "-q", "app/b.ts"]);
+  fs.rmSync(path.join(root, "app/b.ts"));
+  write(root, "gold/runs/r1/check.json", "{}");
+  write(root, "gold/state.json", "{}");
+  const goldOnly = runGuard(root, settings);
+  assert.equal(goldOnly.status, "pass", goldOnly.summary);
+  assert.deepEqual([...goldOnly.changeset.runtime].sort(), ["gold/runs/r1/check.json", "gold/state.json"]);
+  assert.deepEqual(goldOnly.changeset.app, []);
+  write(root, "gold/tests/b.spec.ts", 'test.skip("skipped", () => {});\ntest.only("focused", () => {});\n// .skip( in a comment is fine\nconst s = "it.fixme( in a string";\ndescribe.fixme("later", () => {});\n');
+  const weak = runGuard(root, settings);
+  assert.deepEqual(weak.findings.filter((f) => f.rule === "guard.test-weakened").map((f) => `${f.file}:${f.line}`), ["gold/tests/b.spec.ts:1", "gold/tests/b.spec.ts:2", "gold/tests/b.spec.ts:5"]);
+  assert.equal(weak.status, "fail");
+  assert.deepEqual(weakenedLines("  it.skip('a', () => {})\n  /* .only( */\n  test('has .skip( in a string', () => {})\n").map((l) => l.line), [1]);
+  commit(root, "gold-only commit");
+  write(root, "gold/unit/x.test.ts", "test('committed', () => {});\n");
+  commit(root, "unit commit");
+  assert.equal(runGuard(root, settings, { base: "HEAD~1" }).status, "pass", "a committed gold-only changeset against its base");
+  write(root, "gold/unit/y.test.ts", "test.skip('a', () => {});\n");
+  commit(root, "weakened");
+  assert.equal(runGuard(root, settings, { base: "HEAD~1" }).findings[0].rule, "guard.test-weakened");
+  assert.deepEqual(classifyChangeset(["gold/manifest.json", "src/a.ts", "gold/runs/x/check.json", "gold/baselines/a11y-known.json"], settings.protected), { protected: ["gold/manifest.json", "gold/baselines/a11y-known.json"], app: ["src/a.ts"], runtime: ["gold/runs/x/check.json"] });
+  assert.equal(runGuard(tmpDir(), settings).status, "skipped");
+});
+
+// --- tests runner ---------------------------------------------------------------------------------
+
+await test("tests-runner: failing/passing/null commands, missing config, GOLDBERRY_BASE_URL, experiments parity, dry-run", () => {
+  const root = tmpDir();
+  write(root, "parity.mjs", 'const v = process.env.GOLDBERRY_EXPERIMENT_VARIANT ?? "";\nif (process.env.GOLDBERRY_BASE_URL !== "http://localhost:5173") process.exit(9);\nif (process.env.GOLDBERRY_VARIANT && process.env.GOLDBERRY_VARIANT !== `new-nav:${v}`) process.exit(8);\nif (v === "B") process.exit(1);\n');
+  write(root, "gold/playwright.config.ts", "export default {};\n");
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.tests.playwrightCommand = 'node -e "process.exit(1)"';
+  const fail = quiet(() => runTests(root, settings));
+  assert.equal(fail.status, "fail");
+  assert.deepEqual(fail.findings.map((f) => f.rule), ["tests.playwright-failed"]);
+  assert.equal(fail.findings[0].source, "tests");
+  assert.match(fail.findings[0].message, /exited with code 1/);
+  assert.deepEqual(fail.skipped, [{ id: "unit", reason: "tests.unitCommand is null" }]);
+  settings.tests.unitCommand = 'node -e "process.exit(0)"';
+  assert.equal(quiet(() => runTests(root, settings)).status, "fail", "the unit pass does not hide the Playwright failure");
+  settings.tests.playwrightCommand = 'node -e "process.exit(0)"';
+  assert.equal(quiet(() => runTests(root, settings)).status, "pass");
+  settings.tests.playwrightCommand = "npx playwright test --config gold/missing.config.ts";
+  assert.equal(missingConfig(root, settings.tests.playwrightCommand), "gold/missing.config.ts");
+  assert.equal(missingConfig(root, "npx playwright test --config gold/playwright.config.ts"), null);
+  assert.equal(missingConfig(root, "npx playwright test"), null);
+  const config = quiet(() => runTests(root, settings));
+  assert.deepEqual(config.findings.map((f) => f.rule), ["tests.config-missing"]);
+  assert.equal(config.commands[0].status, "fail");
+  settings.tests.unitCommand = null;
+  settings.tests.playwrightCommand = 'node -e "process.exit(1)"';
+  const dry = quiet(() => runTests(root, settings, { dryRun: true }));
+  assert.equal(dry.status, "skipped");
+  assert.deepEqual(dry.findings, []);
+  const experiments = [{ flag: "new-nav", variants: ["A", "B"], param: "gbxp" }];
+  settings.tests.playwrightCommand = "node parity.mjs";
+  const control = quiet(() => runTests(root, settings));
+  assert.equal(control.status, "pass");
+  const parity = quiet(() => runTestExperiments(root, settings, experiments, { control }));
+  assert.deepEqual(parity.runs.map((r) => `${r.flag}:${r.variant}=${r.status}`), ["new-nav:A=pass", "new-nav:B=fail"]);
+  assert.deepEqual(parity.findings.map((f) => f.rule), ["exp.parity-failed"]);
+  assert.equal(parity.findings[0].severity, "error");
+  assert.equal(parity.findings[0].source, "exp");
+  assert.equal(parity.findings[0].isNew, true);
+  settings.tests.playwrightCommand = 'node -e "process.exit(1)"';
+  const both = quiet(() => runTestExperiments(root, settings, experiments, { control: runTests(root, settings) }));
+  assert.deepEqual(both.findings.map((f) => f.rule), ["exp.control-failed"], "control fails: info once per flag, no parity finding");
+  assert.equal(both.findings[0].severity, "info");
+  const dryExp = quiet(() => runTestExperiments(root, settings, experiments, { dryRun: true }));
+  assert.equal(dryExp.findings.length, 0);
+  assert.ok(dryExp.runs.every((r) => r.status === "skipped"));
+  settings.tests.playwrightCommand = "node parity.mjs";
+  settings.tests.unitCommand = null;
+  const otherUrl = quiet(() => runTests(root, { ...settings, app: { ...settings.app, baseUrl: "http://other.test" } }));
+  assert.match(otherUrl.findings[0].message, /exited with code 9/, "GOLDBERRY_BASE_URL comes from settings.app.baseUrl");
+  assert.equal(otherUrl.commands[0].env.GOLDBERRY_BASE_URL, undefined);
+});
+
+// --- bombadil -------------------------------------------------------------------------------------
+
+await test("bombadil: default argv constant; fake binary records argv; exit 0 pass, 2 violations, 1 failed; not installed; disabled; dry-run", () => {
+  assert.deepEqual(BOMBADIL_DEFAULT_ARGS({ url: "http://localhost:5173", traceFile: "/r/bombadil.bin", timeLimit: "5m", spec: "gold/properties.ts" }), [
+    "browser",
+    "test",
+    "--headless",
+    "--time-limit",
+    "5m",
+    "--exit-on-violation",
+    "--output-path",
+    "/r/bombadil.bin",
+    "--output-path-overwrite",
+    "http://localhost:5173",
+    "gold/properties.ts",
+  ]);
+  assert.deepEqual([...BOMBADIL_PLATFORMS], ["linux-x64", "linux-arm64", "darwin-arm64"]);
+  const root = tmpDir();
+  const bin = path.join(root, "bin");
+  const argvFile = path.join(root, "argv.txt");
+  const fake = (code) => {
+    write(root, "bin/bombadil", `#!/bin/sh\necho "$0 $*" >> "${argvFile}"\nif [ "$1" = "--version" ]; then echo "bombadil 0.8.1"; exit 0; fi\necho "scanning"\necho "boom: chrome missing" >&2\nexit ${code}\n`);
+    fs.chmodSync(path.join(bin, "bombadil"), 0o755);
+  };
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const runDir = { runDir: path.join(root, "run") };
+  assert.equal(quiet(() => runBombadil(root, settings, runDir).status), "skipped", "disabled");
+  assert.match(quiet(() => runBombadil(root, settings, runDir)).reason, /bombadil\.enabled is false/);
+  settings.bombadil.enabled = true;
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${originalPath}`;
+  try {
+    if (!BOMBADIL_PLATFORMS.has(`${os.platform()}-${os.arch()}`)) {
+      const unsupported = quiet(() => runBombadil(root, settings, runDir));
+      assert.equal(unsupported.status, "skipped");
+      assert.deepEqual(unsupported.findings.map((f) => f.rule), ["bombadil.unsupported-platform"]);
+      return;
+    }
+    const dry = quiet(() => runBombadil(root, settings, runDir, { dryRun: true }));
+    assert.equal(dry.status, "skipped");
+    assert.equal(dry.command, "bombadil browser test --headless --time-limit 5m --exit-on-violation --output-path /tmp/x/run/bombadil.bin --output-path-overwrite http://localhost:5173 gold/properties.ts".replace("/tmp/x", root));
+    assert.equal(fs.existsSync(argvFile), false, "a dry run spawns nothing");
+    fake(0);
+    const pass = quiet(() => runBombadil(root, settings, runDir));
+    assert.equal(pass.status, "pass");
+    assert.deepEqual(pass.findings, []);
+    const argv = fs.readFileSync(argvFile, "utf8").trim().split("\n");
+    assert.ok(argv[0].endsWith("/bombadil --version"), argv[0]);
+    assert.equal(argv[1], `${bin}/bombadil browser test --headless --time-limit 5m --exit-on-violation --output-path ${root}/run/bombadil.bin --output-path-overwrite http://localhost:5173 gold/properties.ts`);
+    fake(2);
+    const violations = quiet(() => runBombadil(root, settings, runDir));
+    assert.equal(violations.status, "fail");
+    assert.deepEqual(violations.findings.map((f) => f.rule), ["bombadil.violations"]);
+    assert.equal(violations.findings[0].severity, "error");
+    fake(1);
+    const failed = quiet(() => runBombadil(root, settings, runDir));
+    assert.equal(failed.status, "fail");
+    assert.deepEqual(failed.findings.map((f) => f.rule), ["bombadil.failed"]);
+    assert.match(failed.findings[0].snippet, /boom: chrome missing/);
+    settings.bombadil.args = ["browser", "fuzz"];
+    fake(0);
+    quiet(() => runBombadil(root, settings, runDir));
+    assert.ok(fs.readFileSync(argvFile, "utf8").endsWith("/bombadil browser fuzz\n"), "settings.bombadil.args override the default argv");
+    fs.rmSync(path.join(bin, "bombadil"));
+    const missing = quiet(() => runBombadil(root, settings, runDir));
+    assert.equal(missing.status, "fail");
+    assert.deepEqual(missing.findings.map((f) => f.rule), ["bombadil.not-installed"]);
+    assert.match(missing.findings[0].fix, /npm i -D @antithesishq\/bombadil@0\.8\.1/);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+});
+
+// --- check.mjs end to end ------------------------------------------------------------------------
+
+const checkIn = (root, args, env = {}) => run([path.join("gold", "scripts", "check.mjs"), ...args], { cwd: root, env });
+const checkJson = (root, runId) => readJson(root, `gold/runs/${runId}/check.json`);
+const reportIn = (root, args, env = {}) => run([path.join(SCRIPTS, "report.mjs"), ...args], { cwd: root, env });
+const runIdOf = (result) => /^run (\S+) -> /m.exec(result.stderr)?.[1];
+
+await test("check.mjs: exit 0 on a clean project; check.json shape; the machine line; skipped stages never pass silently", () => {
+  const root = makeProject();
+  const r = checkIn(root, ["--base", "main"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const runId = runIdOf(r);
+  assert.ok(runId, r.stderr);
+  assert.match(r.stderr, new RegExp(`^run ${runId} -> gold/runs/${runId}$`, "m"));
+  assert.equal((r.stderr.match(/^run /gm) ?? []).length, 1, "standalone: the run line exactly once");
+  const check = checkJson(root, runId);
+  assert.deepEqual(Object.keys(check), ["runId", "base", "level", "only", "dryRun", "checks", "experiments", "coverage", "findings", "sources", "parked", "karat", "karatBreakdown", "exitCode"]);
+  assert.equal(check.base, "main");
+  assert.equal(check.level, "standard");
+  assert.equal(check.karat, 24);
+  assert.equal(check.exitCode, 0);
+  assert.deepEqual(check.parked, []);
+  assert.deepEqual(check.findings, []);
+  assert.deepEqual(
+    check.checks.map((c) => `${c.id}:${c.status}`),
+    ["guard:pass", "slop:pass", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped"],
+  );
+  assert.equal(check.checks.find((c) => c.id === "a11y").reason, "a11y.mjs not installed under gold/scripts");
+  assert.match(check.checks.find((c) => c.id === "openapi").reason, /no OpenAPI document found/);
+  assert.equal(check.checks.find((c) => c.id === "tests").reason, "tests.playwrightCommand is null; tests.unitCommand is null");
+  assert.ok(check.checks.every((c) => Number.isInteger(c.durationMs) && typeof c.summary === "string"));
+  assert.deepEqual(check.coverage, { acceptance: { total: 1, automated: 0, manual: 1, needsDecision: 0, noAutomation: 0, unautomated: 0 }, standard: { total: 1, compiled: 1, manual: 0, uncompiled: 0 }, components: { total: 1, unitTested: 1 }, pages: { total: 2, frozen: 1 }, endpoints: { total: 1 } });
+  assert.deepEqual(check.sources, ["guard", "slop", "trace"]);
+  assert.match(r.stdout.trim(), new RegExp(`^check: ${runId} karat=24 errors=0 warns=0 parked=0$`));
+  assert.equal(r.stdout.trim().split("\n").length, 1, "one machine line on stdout");
+  assert.equal(readJson(root, `gold/runs/${runId}/pipeline.json`).status, "open");
+});
+
+await test("check.mjs: exit 1 with a slop finding, --fail-on warn, --only, --level, usage errors exit 2", () => {
+  const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE, "src/Close.tsx": WARN_FILE } });
+  const r = checkIn(root, ["--only", "slop"]);
+  assert.equal(r.status, EXIT.FAIL, r.stderr);
+  const check = checkJson(root, runIdOf(r));
+  assert.deepEqual(
+    check.checks.map((c) => `${c.id}:${c.status}`),
+    ["slop:fail"],
+  );
+  assert.deepEqual(check.findings.map((f) => `${f.rule}:${f.line}:${f.severity}:${f.isNew}:${f.attempts}:${f.status}`), ["a11y.outline-none:1:warn:true:0:open", "slop.gradient-text:2:error:true:1:open"]);
+  const glow = check.findings.find((f) => f.rule === "slop.gradient-text");
+  assert.equal(glow.file, "src/Hero.tsx");
+  assert.equal(glow.source, "slop");
+  assert.equal(glow.id, `slop.gradient-text:${glow.fingerprint.slice(0, 6)}`);
+  assert.match(glow.fix, /solid token colour/);
+  assert.equal(check.karat, 23, "one new slop error costs 1");
+  assert.equal(check.exitCode, 1);
+  assert.deepEqual(check.sources, ["slop"]);
+  assert.deepEqual(check.karatBreakdown, [{ item: "new slop errors", count: 1, points: 1 }]);
+  assert.match(r.stdout.trim(), /karat=23 errors=1 warns=1 parked=0$/);
+  assert.match(r.stderr, /error \(1\)/);
+  assert.match(r.stderr, /warn \(1\)/);
+
+  const warnOnly = makeProject({ files: { ...CLEAN_GOLD, "src/Close.tsx": WARN_FILE } });
+  const pass = checkIn(warnOnly, ["--only", "slop"]);
+  assert.equal(pass.status, EXIT.OK, "a warn does not veto at --fail-on error");
+  assert.equal(checkJson(warnOnly, runIdOf(pass)).checks[0].status, "pass");
+  assert.equal(checkJson(warnOnly, runIdOf(pass)).findings[0].attempts, 0, "warn findings are not attempts at --fail-on error");
+  const strict = checkIn(warnOnly, ["--only", "slop", "--fail-on", "warn"]);
+  assert.equal(strict.status, EXIT.FAIL);
+  assert.equal(checkJson(warnOnly, runIdOf(strict)).findings[0].attempts, 1, "at --fail-on warn they are");
+
+  const quick = makeProject();
+  const q = checkIn(quick, ["--level", "quick"]);
+  assert.equal(q.status, EXIT.OK, q.stderr);
+  assert.deepEqual(checkJson(quick, runIdOf(q)).checks.map((c) => c.id), ["guard", "slop", "openapi", "trace"]);
+  const full = checkIn(quick, ["--level", "full"]);
+  assert.deepEqual(checkJson(quick, runIdOf(full)).checks.map((c) => `${c.id}:${c.status}`), ["guard:pass", "slop:pass", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped", "bombadil:skipped"]);
+  assert.equal(checkJson(quick, runIdOf(full)).checks.at(-1).reason, "bombadil.enabled is false");
+  const phaseOn = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, phase: { enabled: true } } } });
+  const withPhase = checkIn(phaseOn, ["--level", "full"]);
+  assert.equal(withPhase.status, EXIT.OK, withPhase.stderr);
+  const phaseCheck = checkJson(phaseOn, runIdOf(withPhase));
+  assert.equal(phaseCheck.checks.at(-1).id, "phase", "enabled at level full: the check is part of the run");
+  assert.equal(phaseCheck.checks.at(-1).status, "skipped");
+
+  for (const [args, pattern] of [
+    [["--only", "bogus"], /unknown check "bogus"/],
+    [["--level", "nope"], /--level must be quick, standard or full/],
+    [["--fail-on", "info"], /--fail-on must be error or warn/],
+    [["--experiments", "nope", "--only", "slop"], /flag "nope" is not in the manifest/],
+  ]) {
+    const usageError = checkIn(quick, args);
+    assert.equal(usageError.status, EXIT.USAGE, args.join(" "));
+    assert.match(usageError.stderr, pattern);
+    assert.match(usageError.stderr, /Example: node gold\/scripts\/check\.mjs/);
+  }
+  const badManifest = makeProject();
+  write(badManifest, "gold/manifest.json", JSON.stringify({ version: 1, settings: { slop: { tokensFile: "nope.css" } } }));
+  const tokens = checkIn(badManifest, ["--only", "slop"]);
+  assert.equal(tokens.status, EXIT.USAGE, tokens.stderr);
+  assert.ok(fs.existsSync(path.join(badManifest, "gold/runs", runIdOf(tokens), "check.json")), "check.json is written before exit 2");
+  assert.equal(checkJson(badManifest, runIdOf(tokens)).checks[0].status, "error");
+  const noManifest = tmpDir();
+  installScripts(path.join(noManifest, "gold", "scripts"));
+  const noM = checkIn(noManifest, []);
+  assert.equal(noM.status, EXIT.USAGE, noM.stderr);
+  assert.match(noM.stderr, /error: manifest not found: gold\/manifest\.json/);
+});
+
+await test("check.mjs: --base limits slop to changed files (include/exclude honoured) and marks findings at base isNew:false", () => {
+  const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE, "src/legacy.css": ".old { transition: all .2s; }\n" } });
+  const before = checkIn(root, ["--only", "slop"]);
+  assert.equal(before.status, EXIT.FAIL, "without --base every file is linted");
+  const all = checkJson(root, runIdOf(before));
+  assert.deepEqual(all.findings.map((f) => `${f.file}:${f.rule}`), ["src/Hero.tsx:slop.gradient-text", "src/legacy.css:slop.animated-layout"]);
+  assert.equal(all.checks[0].summary, "3 file(s) linted, 2 finding(s) (2 new)");
+  write(root, "src/legacy.css", "/* untouched since the base commit */\n.old { transition: all .2s; }\n");
+  const changed = checkIn(root, ["--only", "slop", "--base", "main"]);
+  assert.equal(changed.status, EXIT.OK, "the only finding existed at base (its line moved): no veto");
+  const c = checkJson(root, runIdOf(changed));
+  assert.deepEqual(c.findings.map((f) => `${f.file}:${f.rule}:${f.isNew}:${f.line}`), ["src/legacy.css:slop.animated-layout:false:2"]);
+  assert.equal(c.checks[0].summary, "1 changed UI file(s) of the changeset linted, 1 finding(s) (0 new)");
+  write(root, "src/New.tsx", SLOP_FILE);
+  const added = checkIn(root, ["--only", "slop", "--base", "main"]);
+  assert.equal(added.status, EXIT.FAIL, "a finding in a file that is new to the changeset vetoes");
+  assert.deepEqual(
+    checkJson(root, runIdOf(added)).findings.map((f) => `${f.file}:${f.rule}:${f.isNew}`),
+    ["src/New.tsx:slop.gradient-text:true", "src/legacy.css:slop.animated-layout:false"],
+  );
+  const noChange = makeProject();
+  const clean = checkIn(noChange, ["--only", "slop", "--base", "main"]);
+  assert.equal(clean.status, EXIT.OK, clean.stderr);
+  assert.equal(checkJson(noChange, runIdOf(clean)).checks[0].summary, "0 changed UI file(s) of the changeset linted, 0 finding(s) (0 new)");
+  const excluded = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { slop: { exclude: [...DEFAULT_SETTINGS.slop.exclude, "src/Hero.tsx"] } } }, files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE } });
+  assert.equal(checkIn(excluded, ["--only", "slop"]).status, EXIT.OK, "settings.slop.exclude is honoured");
+  const off = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { slop: { rules: { "slop.gradient-text": "off" } } } }, files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE } });
+  assert.equal(checkIn(off, ["--only", "slop"]).status, EXIT.OK, "a rule override turns the rule off");
+});
+
+await test("check.mjs: exit 3 when a finding exceeds attempts.max; --reset-attempts clears it; attempts are not counted on exit 2", () => {
+  const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE } });
+  const state = path.join(root, "gold", "state.json");
+  const first = checkIn(root, ["--only", "slop"]);
+  assert.equal(first.status, EXIT.FAIL);
+  const fp = checkJson(root, runIdOf(first)).findings[0].fingerprint;
+  assert.equal(readJson(root, "gold/state.json").attempts[fp].count, 1);
+  const second = checkIn(root, ["--only", "slop"]);
+  assert.equal(second.status, EXIT.FAIL);
+  assert.equal(checkJson(root, runIdOf(second)).findings[0].attempts, 2);
+  assert.equal(checkJson(root, runIdOf(second)).findings[0].status, "open");
+  assert.equal(checkJson(root, runIdOf(second)).exitCode, 1);
+  const third = checkIn(root, ["--only", "slop"]);
+  assert.equal(third.status, EXIT.PARKED, third.stderr);
+  const parked = checkJson(root, runIdOf(third));
+  assert.equal(parked.findings[0].status, "parked");
+  assert.equal(parked.findings[0].attempts, 3);
+  assert.equal(parked.parked.length, 1);
+  assert.equal(parked.exitCode, 3);
+  assert.equal(parked.karat, 21, "1 slop error + 2 parked");
+  assert.match(third.stderr, /PARKED — 1 finding\(s\) exceeded attempts\.max=2\. Stop\. Ask a human\. \(--reset-attempts to clear\)/);
+  assert.match(third.stdout.trim(), /parked=1$/);
+  const again = checkIn(root, ["--only", "slop", "--run", "pinned-run"]);
+  assert.equal(again.status, EXIT.PARKED);
+  assert.equal(runIdOf(again), "pinned-run");
+  const reset = checkIn(root, ["--only", "slop", "--reset-attempts"]);
+  assert.equal(reset.status, EXIT.FAIL);
+  assert.equal(checkJson(root, runIdOf(reset)).findings[0].attempts, 1);
+
+  const broken = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE } });
+  write(broken, "gold/manifest.json", JSON.stringify({ version: 1, settings: { slop: { tokensFile: "nope.css" } } }));
+  const usage = checkIn(broken, ["--only", "slop"]);
+  assert.equal(usage.status, EXIT.USAGE);
+  assert.equal(fs.existsSync(path.join(broken, "gold", "state.json")), false, "an environment error counts no attempt");
+});
+
+await test("check.mjs: idempotent re-run into the same run dir overwrites check.json and says `already checked, redoing`", () => {
+  const root = makeProject();
+  const first = checkIn(root, ["--only", "slop", "--run", "same-run"]);
+  assert.equal(first.status, EXIT.OK, first.stderr);
+  assert.doesNotMatch(first.stderr, /already/);
+  assert.equal((first.stderr.match(/^run /gm) ?? []).length, 1, "standalone: the run line exactly once");
+  const second = checkIn(root, ["--only", "slop", "--run", "same-run"]);
+  assert.match(second.stderr, /already checked, redoing/);
+  assert.equal((second.stderr.match(/^run /gm) ?? []).length, 1);
+  assert.equal(fs.readdirSync(path.join(root, "gold", "runs")).length, 1);
+  const byEnv = checkIn(root, ["--only", "slop"], { GOLDBERRY_RUN_ID: "same-run" });
+  assert.equal(runIdOf(byEnv), "same-run");
+
+  // inside a frame (GOLDBERRY_FRAME set by frame.mjs) the frame prints the run line once: stages stay quiet
+  const framed = checkIn(root, ["--only", "slop", "--run", "same-run"], { GOLDBERRY_FRAME: "1/3" });
+  assert.equal(framed.status, EXIT.OK, framed.stderr);
+  assert.doesNotMatch(framed.stderr, /^run /m, "no run line inside a frame");
+  assert.doesNotMatch(framed.stderr, /already/);
+  assert.equal(runIdOf(framed), undefined);
+  assert.equal(checkJson(root, "same-run").runId, "same-run", "openRun resolves the same run, only the printing changes");
+  assert.match(framed.stdout.trim(), /^check: same-run karat=\d+ errors=0 warns=0 parked=0$/);
+  const framedReport = reportIn(root, ["--run", "same-run"], { GOLDBERRY_FRAME: "2/3" });
+  assert.equal(framedReport.status, EXIT.OK, framedReport.stderr);
+  assert.doesNotMatch(framedReport.stderr, /^run /m);
+  assert.doesNotMatch(framedReport.stderr, /already/);
+  assert.equal(readJson(root, "gold/runs/same-run/pipeline.json").status, "closed");
+  assert.match(framedReport.stdout.trim(), /^report: same-run karat=24 errors=0 warns=0 parked=0$/);
+  const standaloneReport = reportIn(root, ["--run", "same-run"]);
+  assert.equal((standaloneReport.stderr.match(/^run /gm) ?? []).length, 1, "standalone report: the run line exactly once");
+  assert.match(standaloneReport.stderr, /already closed the run, redoing/);
+});
+
+await test("check.mjs: the a11y stage runs as a child with GOLDBERRY_RUN_ID and its result is merged (findings, experiments, argv)", () => {
+  const stub = `import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(process.cwd(), "gold", "runs", process.env.GOLDBERRY_RUN_ID);
+fs.mkdirSync(dir, { recursive: true });
+fs.appendFileSync(path.join(process.cwd(), "a11y-calls.txt"), JSON.stringify({ argv: process.argv.slice(2), runId: process.env.GOLDBERRY_RUN_ID, base: process.env.GOLDBERRY_BASE_URL ?? null }) + "\\n");
+fs.writeFileSync(
+  path.join(dir, "a11y-result.json"),
+  JSON.stringify({
+    checks: [{ id: "a11y", status: "fail", summary: "1 serious violation on 2 pages", findings: [{ rule: "a11y.button-name", severity: "error", page: "dashboard", message: "icon button without a name", fix: "add aria-label", impact: "serious" }] }],
+    experiments: [
+      { flag: "new-nav", variant: "A", checks: [{ id: "a11y", status: "pass", summary: "ok", findings: [] }], findings: [] },
+      { flag: "new-nav", variant: "B", checks: [{ id: "a11y", status: "fail", summary: "1 violation", findings: [{ rule: "exp.parity-failed", severity: "error", message: "variant B fails axe but the control passes", page: "dashboard", fix: "fix the variant" }] }] },
+    ],
+  }),
+);
+process.exitCode = 1;
+`;
+  const root = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, app: { startCommand: null } } } });
+  write(root, "gold/scripts/a11y.mjs", stub);
+  const r = checkIn(root, ["--only", "a11y", "--base", "main", "--experiments", "new-nav"]);
+  assert.equal(r.status, EXIT.FAIL, r.stderr);
+  const runId = runIdOf(r);
+  const call = JSON.parse(fs.readFileSync(path.join(root, "a11y-calls.txt"), "utf8"));
+  assert.deepEqual(call, { argv: ["--base", "main", "--experiments", "new-nav"], runId, base: null });
+  assert.ok(call.argv[0] === "--base" && fs.existsSync(path.join(root, "gold", "scripts", "a11y.mjs")));
+  const check = checkJson(root, runId);
+  const a11y = check.checks.find((c) => c.id === "a11y");
+  assert.equal(a11y.status, "fail");
+  assert.equal(a11y.summary, "a11y: 1 serious violation on 2 pages; 2 variant run(s)");
+  assert.deepEqual(
+    a11y.findings.map((f) => `${f.source}:${f.rule}:${f.severity}:${f.page}:${f.impact}:${f.id.length}`),
+    ["a11y:a11y.button-name:error:dashboard:serious:23", "exp:exp.parity-failed:error:dashboard:undefined:24"],
+  );
+  assert.equal(a11y.findings[0].fingerprint.length, 40);
+  assert.equal(a11y.findings[0].fix, "add aria-label");
+  assert.deepEqual(
+    check.findings.map((f) => `${f.source}:${f.rule}`),
+    ["a11y:a11y.button-name", "exp:exp.parity-failed"],
+  );
+  assert.deepEqual(
+    check.experiments.map((e) => `${e.flag}:${e.variant}:${e.checks.map((c) => `${c.id}=${c.status}`).join(",")}:${e.findings.length}`),
+    ["new-nav:A:a11y=pass:0", "new-nav:B:a11y=fail:1"],
+  );
+  assert.equal(check.experiments[1].findings[0].rule, "exp.parity-failed");
+  assert.equal(check.karat, 22, "one serious a11y + one parity failure");
+  assert.deepEqual(check.sources, ["a11y", "exp"]);
+  assert.ok(!check.checks.some((c) => c.id === "exp"), "no tests parity run: the exp pseudo-check is absent");
+  const state = readJson(root, "gold/state.json").attempts;
+  assert.equal(Object.keys(state).length, 2, "both the a11y and the exp finding are attempts");
+});
+
+await test("check.mjs: the a11y stage starts the candidate (app.startCommand on ports.candidate) unless the app already answers, and stops it afterwards", async () => {
+  const port = await freePort();
+  const server = (text) => `import http from "node:http";\nhttp.createServer((req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("ok"); }).listen(${port}, "127.0.0.1");\n`;
+  // the stage stub audits whatever answers at app.baseUrl and records it
+  const stub = `import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(process.cwd(), "gold", "runs", process.env.GOLDBERRY_RUN_ID);
+fs.mkdirSync(dir, { recursive: true });
+const status = await fetch(process.env.GOLDBERRY_APP_URL).then((r) => r.status, () => null);
+fs.appendFileSync(path.join(process.cwd(), "a11y-calls.txt"), String(status) + "\\n");
+const findings = status === 200 ? [] : [{ rule: "a11y.runtime.unreachable", severity: "error", page: "app", message: "app unreachable (HTTP " + status + ")", fix: "start the app" }];
+fs.writeFileSync(path.join(dir, "a11y-result.json"), JSON.stringify({ checks: [{ id: "a11y", status: findings.length ? "error" : "pass", summary: "stub", findings }], experiments: [] }));
+`;
+  const app = { baseUrl: `http://localhost:${port}`, startCommand: "node server.mjs --port {port}", readyPath: "/", readyTimeoutMs: 20000 };
+  const manifest = { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, app, tests: { playwrightCommand: null } } };
+  const env = { GOLDBERRY_APP_URL: `http://localhost:${port}/` };
+
+  // 1. nothing listens: check starts startCommand, the stage sees it, nothing is left listening afterwards
+  const root = makeProject({ manifest });
+  write(root, "server.mjs", server("ok"));
+  write(root, "gold/scripts/a11y.mjs", stub);
+  const started = checkIn(root, ["--only", "a11y", "--base", "main"], env);
+  assert.equal(started.status, EXIT.OK, started.stderr);
+  const runId = runIdOf(started);
+  assert.match(started.stderr, /app ready at http:\/\/localhost:\d+\//);
+  assert.equal(fs.readFileSync(path.join(root, "a11y-calls.txt"), "utf8"), "200\n");
+  assert.equal(checkJson(root, runId).checks.find((c) => c.id === "a11y").status, "pass");
+  assert.equal(await httpStatus(`http://localhost:${port}/`), null, "the started app is stopped when check ends");
+
+  // 2. the app already answers: startCommand is not run and that app keeps running
+  const running = makeProject({ manifest });
+  write(running, "gold/scripts/a11y.mjs", stub);
+  const external = spawn(process.execPath, ["--input-type=module", "-e", server("external")], { stdio: "ignore" });
+  try {
+    await waitReady(`http://localhost:${port}/`);
+    const reused = checkIn(running, ["--only", "a11y", "--base", "main"], env);
+    assert.equal(reused.status, EXIT.OK, reused.stderr);
+    assert.doesNotMatch(reused.stderr, /app ready at/);
+    assert.equal(fs.readFileSync(path.join(running, "a11y-calls.txt"), "utf8"), "200\n");
+    assert.equal(await httpStatus(`http://localhost:${port}/`), 200, "an app check did not start is not stopped");
+  } finally {
+    external.kill();
+  }
+
+  // 3. startCommand that never comes up: the stage is an environment error with a11y.runtime.unreachable, no attempts
+  const broken = makeProject({ manifest: { ...manifest, settings: { ...manifest.settings, app: { ...manifest.settings.app, startCommand: 'node -e "process.exit(1)"', readyTimeoutMs: 2000 } } } });
+  write(broken, "gold/scripts/a11y.mjs", stub);
+  const failed = checkIn(broken, ["--only", "a11y", "--base", "main"], env);
+  assert.equal(failed.status, EXIT.USAGE, failed.stderr);
+  const a11y = checkJson(broken, runIdOf(failed)).checks.find((c) => c.id === "a11y");
+  assert.equal(a11y.status, "error");
+  assert.deepEqual(a11y.findings.map((f) => f.rule), ["a11y.runtime.unreachable"]);
+  assert.ok(!fs.existsSync(path.join(broken, "gold/state.json")), "an environment error counts no attempt");
+});
+
+await test("check.mjs: a11y stage crash (no result file), stage exit 2 (environment, no attempts), missing stage", () => {
+  const crash = makeProject();
+  write(crash, "gold/scripts/a11y.mjs", 'import fs from "node:fs";\nimport path from "node:path";\nfs.mkdirSync(path.join(process.cwd(), "gold", "runs", process.env.GOLDBERRY_RUN_ID), { recursive: true });\nprocess.stderr.write("TypeError: driver exploded\\n");\nprocess.exit(7);\n');
+  const crashed = checkIn(crash, ["--only", "a11y"]);
+  assert.equal(crashed.status, EXIT.FAIL, crashed.stderr);
+  const crashCheck = checkJson(crash, runIdOf(crashed));
+  assert.equal(crashCheck.checks[0].status, "fail");
+  assert.match(crashCheck.checks[0].summary, /ended without a11y-result\.json \(exit code 7\)/);
+  assert.deepEqual(crashCheck.findings.map((f) => f.rule), ["a11y.stage-crashed"]);
+  assert.equal(crashCheck.findings[0].severity, "error");
+
+  const env = makeProject();
+  write(env, "gold/scripts/a11y.mjs", 'import fs from "node:fs";\nimport path from "node:path";\nconst dir = path.join(process.cwd(), "gold", "runs", process.env.GOLDBERRY_RUN_ID);\nfs.mkdirSync(dir, { recursive: true });\nfs.writeFileSync(path.join(dir, "a11y-result.json"), JSON.stringify({ checks: [{ id: "a11y", status: "skipped", summary: "skipped — agent-browser is not on PATH", reason: "agent-browser is not on PATH", findings: [] }], experiments: [] }));\nprocess.exitCode = 2;\n');
+  const envResult = checkIn(env, ["--only", "slop,a11y"]);
+  assert.equal(envResult.status, EXIT.USAGE, envResult.stderr);
+  const envCheck = checkJson(env, runIdOf(envResult));
+  assert.equal(envCheck.checks.find((c) => c.id === "a11y").status, "error");
+  assert.equal(envCheck.exitCode, 2);
+  assert.equal(fs.existsSync(path.join(env, "gold", "state.json")), false);
+  assert.match(envResult.stderr, /environment error — a11y: agent-browser is not on PATH/);
+});
+
+await test("check.mjs: --dry-run prints the a11y/tests/bombadil/phase commands, spawns nothing, exits 0, counts no attempt", () => {
+  const marker = 'import fs from "node:fs";\nfs.writeFileSync("spawned.txt", "yes");\nprocess.exit(1);\n';
+  const root = makeProject({
+    manifest: {
+      ...PROJECT_MANIFEST,
+      settings: {
+        tests: { playwrightCommand: "node marker.mjs --config gold/playwright.config.ts", unitCommand: "node marker.mjs unit" },
+        bombadil: { enabled: true, timeLimit: "2m" },
+        phase: { enabled: true, skillDir: "skills/phase" },
+      },
+    },
+    files: { ...CLEAN_GOLD, "marker.mjs": marker, "gold/playwright.config.ts": "export default {};\n" },
+  });
+  write(root, "skills/phase/scripts/scan.mjs", 'import fs from "node:fs";\nfs.writeFileSync("phase-ran.txt", "yes");\n');
+  write(root, "gold/scripts/a11y.mjs", 'import fs from "node:fs";\nfs.writeFileSync("a11y-ran.txt", "yes");\n');
+  write(root, "src/Hero.tsx", SLOP_FILE);
+  const r = checkIn(root, ["--level", "full", "--base", "main", "--experiments", "new-nav", "--dry-run"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const check = checkJson(root, runIdOf(r));
+  assert.equal(check.dryRun, true);
+  assert.equal(check.exitCode, 0);
+  assert.deepEqual(check.checks.map((c) => `${c.id}:${c.status}`), ["guard:pass", "slop:fail", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped", "bombadil:skipped", "phase:skipped", "exp:pass"]);
+  assert.match(r.stderr, /dry-run: would run .*a11y\.mjs --base main --experiments new-nav  \(cwd [^)]*, env GOLDBERRY_RUN_ID=[\w-]+\)/);
+  assert.match(r.stderr, /dry-run: would run Playwright command: node marker\.mjs --config gold\/playwright\.config\.ts/);
+  assert.match(r.stderr, /dry-run: would run unit command: node marker\.mjs unit/);
+  assert.match(r.stderr, /env GOLDBERRY_VARIANT=new-nav:B GOLDBERRY_EXPERIMENT_FLAG=new-nav GOLDBERRY_EXPERIMENT_VARIANT=B/);
+  assert.ok(r.stderr.includes(`dry-run: would check \`bombadil --version\` and run bombadil browser test --headless --time-limit 2m --exit-on-violation --output-path ${path.join(root, "gold", "runs", runIdOf(r), "bombadil.bin")} --output-path-overwrite http://localhost:5173 gold/properties.ts`), r.stderr);
+  assert.match(r.stderr, /dry-run: would run .*skills\/phase\/scripts\/scan\.mjs --json --baseline phase-baseline\.json --diff main src/);
+  assert.equal(fs.existsSync(path.join(root, "spawned.txt")), false, "no test command was spawned");
+  assert.equal(fs.existsSync(path.join(root, "phase-ran.txt")), false, "no scanner was spawned");
+  assert.equal(fs.existsSync(path.join(root, "a11y-ran.txt")), false, "no a11y stage was spawned");
+  assert.equal(fs.existsSync(path.join(root, "gold", "state.json")), false, "a dry run counts no attempt");
+  assert.equal(check.findings[0].attempts, 1, "attempts are shown from memory");
+  assert.equal(check.experiments.length, 2, "the variant runs are listed as skipped");
+  assert.ok(check.experiments.every((e) => e.checks.every((c) => c.status === "skipped")));
+});
+
+await test("check.mjs: phase check — fake scanner (new critical/high/medium + baseline hit), not installed, exit 2", () => {
+  const root = makeProject({
+    manifest: { ...PROJECT_MANIFEST, settings: { phase: { enabled: true, skillDir: "skills/phase" } } },
+    files: { ...CLEAN_GOLD, "src/a.tsx": "x\n" },
+  });
+  const scanner = path.join(root, "skills", "phase", "scripts", "scan.mjs");
+  const argvFile = path.join(root, "scan-argv.txt");
+  const fakeScan = (mode) =>
+    write(root, "skills/phase/scripts/scan.mjs", `
+import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (${JSON.stringify(mode)} === "usage") { console.error("phase: unknown flag --nope"); process.exit(2); }
+if (${JSON.stringify(mode)} === "garbage") { process.stdout.write("not json"); process.exit(1); }
+console.log(JSON.stringify({ summary: { filesScanned: 3, total: 4, bySeverity: { critical: 2, high: 1, medium: 1, low: 0 }, new: 3, preExisting: 1 }, warnings: [], findings: [
+  { fingerprint: "aaaaaaaaaaaaaaaa1", id: "setstate-in-raf", severity: "critical", file: "src/a.tsx", line: 3, excerpt: "requestAnimationFrame(() => setState(x))", why: "setState inside a rAF callback", use: "move the update out of rAF", read: "https://example.invalid/raf" },
+  { fingerprint: "bbbbbbbbbbbbbbbb2", signal: "missing-reduced-motion", severity: "high", file: "src/a.tsx", line: 9, excerpt: "transition: all 0.3s", why: "no prefers-reduced-motion guard", use: "wrap the transition in a reduced-motion query" },
+  { fingerprint: "cccccccccccccccc3", id: "layout-thrash", severity: "medium", file: "src/b.tsx", line: 12, excerpt: "read; write; read", why: "interleaved layout reads and writes", use: "batch the reads" },
+  { fingerprint: "dddddddddddddddd4", id: "old-issue", severity: "critical", file: "src/c.tsx", line: 20, excerpt: "known", why: "already in the baseline", use: "later" }
+] }));
+`);
+  json(root, "phase-baseline.json", { fingerprints: ["dddddddddddddddd4"] });
+  fakeScan("ok");
+  const r = checkIn(root, ["--only", "phase", "--base", "main"]);
+  assert.equal(r.status, EXIT.FAIL, r.stderr);
+  const check = checkJson(root, runIdOf(r));
+  const phase = check.checks.find((c) => c.id === "phase");
+  assert.equal(phase.status, "fail");
+  assert.equal(phase.summary, '3 new ({"error":1,"warn":1,"info":1}), 1 in the baseline, 3 files scanned');
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(argvFile, "utf8").trim()),
+    ["--json", "--baseline", "phase-baseline.json", "--diff", "main", "src"],
+  );
+  assert.match(r.stdout.trim(), /karat=23 errors=1 warns=1 parked=0$/);
+  const byRule = Object.fromEntries(check.findings.map((f) => [f.rule, f]));
+  assert.deepEqual(Object.keys(byRule).sort(), ["phase.layout-thrash", "phase.missing-reduced-motion", "phase.old-issue", "phase.setstate-in-raf"]);
+  assert.deepEqual(
+    check.findings.map((f) => `${f.rule}:${f.severity}:${f.isNew}`),
+    ["phase.setstate-in-raf:error:true", "phase.missing-reduced-motion:warn:true", "phase.layout-thrash:info:true", "phase.old-issue:info:false"],
+  );
+  const critical = byRule["phase.setstate-in-raf"];
+  assert.equal(critical.source, "phase");
+  assert.equal(critical.file, "src/a.tsx");
+  assert.equal(critical.line, 3);
+  assert.equal(critical.message, "setState inside a rAF callback");
+  assert.equal(critical.fix, "move the update out of rAF");
+  assert.match(critical.snippet, /^\[untrusted source text\] requestAnimationFrame/);
+  assert.equal(critical.id, `phase.setstate-in-raf:${critical.fingerprint.slice(0, 6)}`);
+  assert.deepEqual(check.karatBreakdown, [{ item: "new critical phase findings", count: 1, points: 1 }]);
+  assert.deepEqual(check.sources, ["phase"]);
+
+  fakeScan("usage");
+  const usageError = checkIn(root, ["--only", "phase"]);
+  assert.equal(usageError.status, EXIT.FAIL);
+  assert.deepEqual(checkJson(root, runIdOf(usageError)).findings.map((f) => f.rule), ["phase.failed"]);
+  assert.match(checkJson(root, runIdOf(usageError)).findings[0].snippet, /unknown flag --nope/);
+  fakeScan("garbage");
+  assert.deepEqual(checkJson(root, runIdOf(checkIn(root, ["--only", "phase"]))).findings.map((f) => f.rule), ["phase.failed"]);
+
+  const notInstalled = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, phase: { enabled: true, skillDir: "skills/nope" } } } });
+  const requested = checkIn(notInstalled, ["--only", "phase"]);
+  assert.equal(requested.status, EXIT.FAIL, "explicitly requested: an error finding");
+  const requestedCheck = checkJson(notInstalled, runIdOf(requested));
+  assert.equal(requestedCheck.checks[0].status, "fail");
+  assert.match(requestedCheck.checks[0].findings[0].fix, /npx skills add vercel-labs\/phase --skill phase/);
+  const atFull = checkIn(notInstalled, ["--level", "full"]);
+  assert.equal(atFull.status, EXIT.OK, "enabled but absent at level full: skipped, never passed");
+  const fullCheck = checkJson(notInstalled, runIdOf(atFull));
+  const phaseEntry = fullCheck.checks.find((c) => c.id === "phase");
+  assert.equal(phaseEntry.status, "skipped");
+  assert.match(phaseEntry.reason, /phase scanner not installed/);
+  const disabled = makeProject();
+  assert.equal(checkIn(disabled, ["--level", "full"]).status, EXIT.OK);
+  assert.ok(!checkJson(disabled, runIdOf(checkIn(disabled, ["--level", "full"]))).checks.some((c) => c.id === "phase"), "disabled and not requested: not in the run");
+  const noPaths = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, phase: { enabled: true, skillDir: "skills/phase", paths: ["lib"] } } } });
+  write(noPaths, "skills/phase/scripts/scan.mjs", 'import fs from "node:fs";\nfs.writeFileSync("must-not-run.txt", "yes");\n');
+  assert.equal(fs.existsSync(path.join(noPaths, "must-not-run.txt")), false);
+  assert.match(checkJson(noPaths, runIdOf(checkIn(noPaths, ["--only", "phase"]))).checks[0].reason, /none of settings\.phase\.paths \(lib\) exists/);
+});
+
+// --- report.mjs ------------------------------------------------------------------------------------
+
+const F = (rule, severity = "error", extra = {}) => {
+  const source = rule.split(".")[0];
+  const fp = fingerprint(rule, `loc-${rule}`, `msg ${rule}`);
+  return { id: `${rule}:${fp.slice(0, 6)}`, source, rule, severity, message: `message of ${rule}`, isNew: true, fingerprint: fp, attempts: 1, status: "open", fix: `fix for ${rule}`, ...extra };
+};
+const COVERAGE = { acceptance: { total: 3, automated: 2, manual: 1, needsDecision: 0 }, standard: { total: 2, compiled: 1, manual: 1 }, components: { total: 1, unitTested: 1 }, pages: { total: 2, frozen: 1 }, endpoints: { total: 1 } };
+const checkArtifact = (findings, extra = {}) => ({ runId: "x", base: "main", level: "standard", checks: [{ id: "slop", status: findings.length ? "fail" : "pass", summary: `${findings.length} finding(s)`, findings }], findings, parked: [], karat: 24, exitCode: findings.length ? 1 : 0, coverage: COVERAGE, ...extra });
+
+await test("report: missing artifacts are 'not run' (never pass); Karat 24K PASS exit 0; triage instructions; closes the run", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, pages: PROJECT_MANIFEST.pages });
+  const mk = (id, artifacts) => {
+    json(root, `gold/runs/${id}/pipeline.json`, { runId: id, status: "open", createdAt: "2026-12-15T00:00:00.000Z" });
+    for (const [name, data] of Object.entries(artifacts)) json(root, `gold/runs/${id}/${name}`, data);
+  };
+  mk("r-clean", { "check.json": checkArtifact([]) });
+  const r = reportIn(root, ["--run", "r-clean"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const report = readJson(root, "gold/runs/r-clean/report.json");
+  assert.equal(report.karat, 24);
+  assert.equal(report.deducted, 0);
+  assert.equal(report.verdict, "PASS");
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.sources.map((s) => `${s.id}:${s.status}`), ["check:pass", "a11y:not run", "diff:not run", "eye:not run"]);
+  assert.ok(report.notVerified.some((x) => x.startsWith("diff: not run")));
+  assert.ok(report.notVerified.some((x) => x.startsWith("eye: not run")));
+  assert.ok(report.notVerified.some((x) => x.startsWith("acceptance examples not automated: 1")));
+  assert.match(r.stdout.trim(), /^report: r-clean karat=24 errors=0 warns=0 parked=0$/);
+  const body = fs.readFileSync(path.join(root, "gold/runs/r-clean/report.md"), "utf8");
+  assert.match(body, /# goldberry report — r-clean/);
+  assert.match(body, /\*\*Karat 24K\*\* — verdict: \*\*PASS\*\* \(exit 0\)/);
+  assert.match(body, /\| diff \(pages and API vs the baseline\) \| not run \| not run in this run dir \|/);
+  for (const heading of ["## Summary", "## Deterministic findings (0)", "## Needs review (0)", "## Coverage", "## Experiments", "## Performance", "## Parked (0)", "## Skipped (0)", "## NOT verified"]) assert.ok(body.includes(heading), heading);
+  assert.match(body, /\| Acceptance examples automated \| 2 \/ 3 \|/);
+  assert.match(body, /PASS means "no deterministic finding", not "approved"/);
+  const triage = fs.readFileSync(path.join(root, "gold/runs/r-clean/triage-input.md"), "utf8");
+  assert.match(triage, /Triage instructions: classify each item as intended \| regression \| noise \| slop; never mark your own changes approved; cite the finding id\./);
+  assert.equal(readJson(root, "gold/runs/r-clean/pipeline.json").status, "closed");
+  assert.ok(reportIn(root, ["--run", "r-clean"]).stderr.includes("already reported, redoing"));
+});
+
+await test("report: every Karat deduction and cap on synthetic runs; FIX exit 1; PARKED exit 3; ENV-ERROR exit 2; findings keep fix and order", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, pages: PROJECT_MANIFEST.pages });
+  const mk = (id, artifacts) => {
+    json(root, `gold/runs/${id}/pipeline.json`, { runId: id, status: "open" });
+    for (const [name, data] of Object.entries(artifacts)) json(root, `gold/runs/${id}/${name}`, data);
+  };
+  const many = (n, rule, severity = "error", extra = {}) => Array.from({ length: n }, (_, i) => F(rule, severity, { page: `p${i}`, id: `${rule}:${i}`, fingerprint: `${rule}-${i}`, ...extra }));
+  const all = [...many(9, "slop.glow"), ...many(9, "a11y.button-name"), ...many(6, "openapi.path.removed"), ...many(2, "tests.playwright-failed"), ...many(1, "guard.gold-and-app-mixed"), ...many(9, "diff.page.broken"), ...many(6, "exp.parity-failed"), ...many(6, "phase.setstate-in-raf")];
+  mk("r-karat", { "check.json": checkArtifact(all), "diff.json": { findings: many(9, "diff.page.broken") } });
+  const r = reportIn(root, ["--run", "r-karat"]);
+  assert.equal(r.status, EXIT.FAIL, r.stderr);
+  const report = readJson(root, "gold/runs/r-karat/report.json");
+  assert.equal(report.karat, 0, "floor 0");
+  assert.deepEqual(report.deductions.map((d) => `${d.item} ${d.points}`), ["new slop errors 6", "a11y serious/critical 6", "openapi breaking 8", "tests failing 4", "guard 6", "frozen-page pixel change / broken page 6", "exp.parity-failed 4", "new critical phase findings 4"]);
+  assert.equal(report.verdict, "FIX");
+  const md = fs.readFileSync(path.join(root, "gold/runs/r-karat/report.md"), "utf8");
+  assert.match(md, /\*\*Karat 0K\*\* — verdict: \*\*FIX\*\* \(exit 1\)/);
+  assert.match(md, /Deducted 44 of 24 \(new slop errors 6, a11y serious\/critical 6/);
+  assert.match(md, /## Deterministic findings \(\d+\)/);
+  assert.match(md, /- `guard\.gold-and-app-mixed:0` guard\.gold-and-app-mixed — p0 — message of guard\.gold-and-app-mixed\n  - fix: fix for guard\.gold-and-app-mixed/);
+
+  mk("r-parked", { "check.json": checkArtifact([F("slop.glow", "error", { status: "parked", attempts: 3 }), F("slop.glassmorphism")]) });
+  const parked = reportIn(root, ["--run", "r-parked"]);
+  assert.equal(parked.status, EXIT.PARKED, parked.stderr);
+  const parkedReport = readJson(root, "gold/runs/r-parked/report.json");
+  assert.equal(parkedReport.verdict, "PARKED");
+  assert.equal(parkedReport.karat, 20, "two slop errors (2) + parked (2)");
+  assert.equal(parkedReport.parked.length, 1);
+  assert.match(parked.stdout.trim(), /karat=20 errors=2 warns=0 parked=1$/);
+  assert.match(fs.readFileSync(path.join(root, "gold/runs/r-parked/report.md"), "utf8"), /## Parked \(1\)/);
+
+  mk("r-env", { "check.json": checkArtifact([], { exitCode: 2, checks: [{ id: "a11y", status: "error", summary: "error — no driver", reason: "agent-browser is not on PATH", findings: [] }] }) });
+  const env = reportIn(root, ["--run", "r-env"]);
+  assert.equal(env.status, EXIT.USAGE, env.stderr);
+  assert.equal(readJson(root, "gold/runs/r-env/report.json").verdict, "ENV-ERROR");
+
+  mk("r-pixel", { "check.json": checkArtifact([]), "diff.json": { findings: [F("diff.page.frozen-changed", "error", { page: "dashboard" }), F("diff.page.pixel-changed", "info", { page: "login", message: "2% pixels differ" })] } });
+  const pixel = reportIn(root, ["--run", "r-pixel"]);
+  assert.equal(pixel.status, EXIT.FAIL);
+  const pixelReport = readJson(root, "gold/runs/r-pixel/report.json");
+  assert.equal(pixelReport.karat, 23, "frozen page: 1");
+  assert.equal(pixelReport.findings.deterministic.length, 1, "the info pixel item only flags");
+  assert.deepEqual(pixelReport.findings.needsReview.map((i) => `${i.kind}:${i.place}`), ["pixel:login"]);
+  assert.match(fs.readFileSync(path.join(root, "gold/runs/r-pixel/report.md"), "utf8"), /## Needs review \(1\)/);
+
+  mk("r-flags", {
+    "check.json": checkArtifact([]),
+    "diff.json": { perf: [{ page: "dashboard", role: null, viewport: "desktop", theme: "light", state: null, baseline: { lcp: 2000 }, candidate: { lcp: 3100 } }], findings: [] },
+    "eye.json": { findings: [{ id: "eye-1", rule: "eye.spacing", severity: "info", page: "login", message: "cramped", confidence: 0.8, fix: "add space" }] },
+  });
+  const flags = reportIn(root, ["--run", "r-flags"]);
+  assert.equal(flags.status, EXIT.OK, flags.stderr);
+  const flagsReport = readJson(root, "gold/runs/r-flags/report.json");
+  assert.equal(flagsReport.karat, 24, "eye and perf never deduct");
+  assert.deepEqual(flagsReport.findings.needsReview.map((i) => i.kind), ["eye", "perf", "perf"]);
+  assert.deepEqual(flagsReport.perf[0], { page: "dashboard", viewport: "desktop", theme: "light", state: "", role: null, metric: "LCP", baseline: 2000, candidate: 3100, budget: 2500, verdict: "over budget + regressed" });
+  assert.deepEqual(flagsReport.perf.slice(1).map((row) => `${row.metric}:${row.verdict}`), ["CLS:not measured", "TTFB:not measured", "FCP:not measured"]);
+  assert.match(fs.readFileSync(path.join(root, "gold/runs/r-flags/report.md"), "utf8"), /\| dashboard \| desktop \| default \| LCP \| 2000ms \| 3100ms \| 2500ms \| over budget \+ regressed \|/);
+});
+
+await test("report: Performance table from diff.json perf[] (one row per metric, budgets from settings.perf, verdicts) and perf findings derived only when diff.json lacks them", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, pages: PROJECT_MANIFEST.pages });
+  const mk = (id, diff, manifest) => {
+    if (manifest) json(root, "gold/manifest.json", manifest);
+    json(root, `gold/runs/${id}/pipeline.json`, { runId: id, status: "open" });
+    json(root, `gold/runs/${id}/check.json`, checkArtifact([]));
+    json(root, `gold/runs/${id}/diff.json`, diff);
+  };
+  const fixture = JSON.parse(read("core/diff-perf.json"));
+  const capture = (page, viewport, theme, state, role) => Object.assign({}, { viewport, theme, state, role });
+  // what diff.mjs writes for the same captures (same rule, location, message -> same fingerprint)
+  const laneB = (rule, page, message, combo) => Object.assign(finding(rule, `page ${page} ${combo.viewport}-${combo.theme}${combo.state ? `-${combo.state}` : ""}${combo.role ? `.${combo.role}` : ""} perf`, message, { page, severity: "warn" }), combo);
+
+  // 1. no perf findings in diff.json: the report derives them
+  mk("r-perf", fixture);
+  const r = reportIn(root, ["--run", "r-perf"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const report = readJson(root, "gold/runs/r-perf/report.json");
+  assert.equal(report.karat, 24, "perf never deducts");
+  assert.equal(report.verdict, "PASS");
+  assert.deepEqual(report.findings.deterministic, [], "perf findings are review items, never deterministic");
+  assert.deepEqual(report.perfFindings.map((f) => f.rule), ["perf.lcp-budget", "perf.ttfb-budget", "perf.lcp-regressed", "perf.cls-regressed"]);
+  assert.ok(report.perfFindings.every((f) => f.severity === "warn" && f.isNew === true && f.fingerprint.length === 40 && f.id === `${f.rule}:${f.fingerprint.slice(0, 6)}`));
+  assert.deepEqual(report.perfFindings.map((f) => `${f.page}@${f.viewport}-${f.theme}${f.state ? `-${f.state}` : ""}${f.role ? `.${f.role}` : ""}`), ["dashboard@desktop-light", "dashboard@desktop-light", "alerts@mobile-light-empty.admin", "alerts@mobile-light-empty.admin"]);
+  assert.equal(report.perfFindings[0].message, "lcp 2600ms is over the budget of 2500ms");
+  assert.equal(report.perfFindings[2].message, "lcp regressed: 1000ms -> 1400ms (baseline x 1.25, +400ms)");
+  assert.equal(report.perfFindings[3].message, "cls regressed: 0.01 -> 0.08 (baseline x 1.25, +0.07)");
+  assert.deepEqual(report.findings.needsReview.map((i) => `${i.kind}:${i.id}`), report.perfFindings.map((f) => `perf:${f.id}`));
+  assert.equal(report.findings.needsReview[2].place, "alerts mobile-light-empty.admin");
+  assert.equal(report.perf.length, 8, "one row per metric per capture");
+  assert.deepEqual(
+    report.perf.map((row) => `${row.page} ${row.viewport} ${row.state || "default"} ${row.metric} ${row.baseline} ${row.candidate} ${row.budget} ${row.verdict}`),
+    [
+      "dashboard desktop default LCP 2450 2600 2500 over budget",
+      "dashboard desktop default CLS 0.09 0.09 0.1 ok",
+      "dashboard desktop default TTFB 850 900 800 over budget",
+      "dashboard desktop default FCP 1500 1600 1800 ok",
+      "alerts mobile empty LCP 1000 1400 2500 regressed",
+      "alerts mobile empty CLS 0.01 0.08 0.1 regressed",
+      "alerts mobile empty TTFB 300 null 800 not measured",
+      "alerts mobile empty FCP null 500 1800 ok",
+    ],
+  );
+  const body = fs.readFileSync(path.join(root, "gold/runs/r-perf/report.md"), "utf8");
+  assert.match(body, /Lab estimate: one unthrottled load per capture/);
+  assert.match(body, /\| page \| viewport \| state \| metric \| baseline \| candidate \| budget \| verdict \|/);
+  for (const row of [
+    "| dashboard | desktop | default | LCP | 2450ms | 2600ms | 2500ms | over budget |",
+    "| dashboard | desktop | default | TTFB | 850ms | 900ms | 800ms | over budget |",
+    "| alerts | mobile | empty | LCP | 1000ms | 1400ms | 2500ms | regressed |",
+    "| alerts | mobile | empty | CLS | 0.01 | 0.08 | 0.1 | regressed |",
+    "| alerts | mobile | empty | TTFB | 300ms | — | 800ms | not measured |",
+  ]) {
+    assert.ok(body.includes(row), row);
+  }
+  assert.doesNotMatch(body, /\[object Object\]|\| role \||\| theme \|/);
+  assert.match(body, /## Needs review \(4\)/);
+
+  // 2. diff.mjs emitted some perf findings itself: those are kept, the rest derived, nothing twice
+  const desktop = capture("dashboard", "desktop", "light", null, null);
+  const mobile = capture("alerts", "mobile", "light", "empty", "admin");
+  const emitted = [
+    laneB("perf.lcp-budget", "dashboard", "lcp 2600ms is over the budget of 2500ms", desktop),
+    laneB("perf.lcp-regressed", "alerts", "lcp regressed: 1000ms -> 1400ms (baseline x 1.25, +400ms)", mobile),
+    laneB("perf.ttfb-budget", "dashboard", "ttfb 900ms exceeds the budget (wording drifts)", desktop),
+  ];
+  mk("r-perf-emitted", { ...fixture, findings: emitted });
+  const e = reportIn(root, ["--run", "r-perf-emitted"]);
+  assert.equal(e.status, EXIT.OK, e.stderr);
+  const emittedReport = readJson(root, "gold/runs/r-perf-emitted/report.json");
+  assert.deepEqual(emittedReport.perfFindings.map((f) => `${f.rule}:${f.page}`), ["perf.lcp-budget:dashboard", "perf.lcp-regressed:alerts", "perf.ttfb-budget:dashboard", "perf.cls-regressed:alerts"]);
+  assert.equal(emittedReport.perfFindings[0].fingerprint, emitted[0].fingerprint, "the derived finding would have had the same fingerprint: not counted twice");
+  assert.equal(emittedReport.perfFindings[2].message, "ttfb 900ms exceeds the budget (wording drifts)", "diff.mjs's own finding is kept even when its message differs");
+  assert.deepEqual(emittedReport.findings.needsReview.map((i) => i.kind), ["perf", "perf", "perf", "perf"]);
+
+  // 3. budgets come from settings.perf
+  json(root, "gold/manifest.json", { version: 1, settings: { perf: { lcp: 3000, ttfb: 1000 } }, pages: PROJECT_MANIFEST.pages });
+  mk("r-perf-budget", fixture);
+  assert.equal(reportIn(root, ["--run", "r-perf-budget"]).status, EXIT.OK);
+  assert.deepEqual(readJson(root, "gold/runs/r-perf-budget/report.json").perfFindings.map((f) => f.rule), ["perf.lcp-regressed", "perf.cls-regressed"]);
+  assert.match(fs.readFileSync(path.join(root, "gold/runs/r-perf-budget/report.md"), "utf8"), /\| dashboard \| desktop \| default \| LCP \| 2450ms \| 2600ms \| 3000ms \| ok \|/);
+});
+
+await test("report: dedupes findings listed both at top level and under experiments; skipped checks listed with reason; --out; --format; nothing to report -> exit 2; run resolution", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, pages: PROJECT_MANIFEST.pages });
+  const mk = (id, artifacts) => {
+    json(root, `gold/runs/${id}/pipeline.json`, { runId: id, status: "open" });
+    for (const [name, data] of Object.entries(artifacts)) json(root, `gold/runs/${id}/${name}`, data);
+  };
+  const parity = F("exp.parity-failed");
+  const parity2 = F("exp.parity-failed", "error", { id: "exp.parity-failed:zzzzzz", fingerprint: "zzz", message: "second flag" });
+  mk("r-dedupe", {
+    "check.json": checkArtifact([parity, parity2], {
+      checks: [
+        { id: "tests", status: "pass", summary: "ok", findings: [] },
+        { id: "a11y", status: "skipped", summary: "skipped", reason: "a11y.mjs not installed under gold/scripts", findings: [] },
+        { id: "bombadil", status: "skipped", summary: "skipped", reason: "bombadil.enabled is false", findings: [], skipped: [{ id: "install", reason: "bombadil binary not on PATH" }] },
+      ],
+      experiments: [{ flag: "new-nav", variant: "B", checks: [{ id: "a11y", status: "fail", summary: "s", findings: [parity] }], findings: [parity] }],
+    }),
+  });
+  const r = reportIn(root, ["--run", "r-dedupe"]);
+  assert.equal(r.status, EXIT.FAIL, r.stderr);
+  const report = readJson(root, "gold/runs/r-dedupe/report.json");
+  assert.deepEqual(report.findings.deterministic.map((f) => f.id), [parity.id, parity2.id]);
+  assert.equal(report.karat, 22, "two parity failures counted once each");
+  assert.deepEqual(report.skipped, [{ id: "check/a11y", reason: "a11y.mjs not installed under gold/scripts" }, { id: "check/bombadil", reason: "bombadil.enabled is false" }, { id: "check/bombadil/install", reason: "bombadil binary not on PATH" }]);
+  assert.match(fs.readFileSync(path.join(root, "gold/runs/r-dedupe/report.md"), "utf8"), /- check\/bombadil\/install: bombadil binary not on PATH/);
+  assert.ok(report.notVerified.some((x) => x === "check/a11y: skipped — a11y.mjs not installed under gold/scripts"));
+  const out = reportIn(root, ["--run", "r-dedupe", "--out", "gold/comment.md"]);
+  assert.equal(out.status, EXIT.FAIL);
+  assert.equal(fs.readFileSync(path.join(root, "gold/comment.md"), "utf8"), fs.readFileSync(path.join(root, "gold/runs/r-dedupe/report.md"), "utf8"));
+  assert.match(out.stderr, /report copied to gold\/comment\.md/);
+
+  mk("r-json", { "check.json": checkArtifact([]) });
+  const asJson = reportIn(root, ["--run", "r-json", "--format", "json"]);
+  assert.equal(asJson.status, EXIT.OK, asJson.stderr);
+  assert.ok(fs.existsSync(path.join(root, "gold/runs/r-json/report.json")));
+  assert.equal(fs.existsSync(path.join(root, "gold/runs/r-json/report.md")), false);
+  mk("r-md", { "check.json": checkArtifact([]) });
+  assert.equal(reportIn(root, ["--run", "r-md", "--format", "md"]).status, EXIT.OK);
+  assert.ok(fs.existsSync(path.join(root, "gold/runs/r-md/report.md")));
+  assert.equal(fs.existsSync(path.join(root, "gold/runs/r-md/report.json")), false);
+  assert.deepEqual(
+    fs
+      .readdirSync(path.join(root, "gold/runs/r-md"))
+      .filter((name) => name.startsWith("report."))
+      .sort(),
+    ["report.md"],
+  );
+  const bad = reportIn(root, ["--format", "nope"]);
+  assert.equal(bad.status, EXIT.USAGE);
+  assert.match(bad.stderr, /--format must be md, json or all/);
+  const unknown = reportIn(root, ["--nope"]);
+  assert.equal(unknown.status, EXIT.USAGE);
+  assert.match(unknown.stderr, /error: unknown flag --nope/);
+
+  mk("r-empty", {});
+  const empty = reportIn(root, ["--run", "r-empty"]);
+  assert.equal(empty.status, EXIT.USAGE, empty.stderr);
+  assert.match(empty.stderr, /nothing to report: .*r-empty has no check\.json/);
+  assert.equal(readJson(root, "gold/runs/r-empty/report.json").verdict, "error");
+
+  // run resolution: env, then the newest open run
+  mk("r-last", { "check.json": checkArtifact([]) });
+  const byEnv = reportIn(root, ["--format", "json"], { GOLDBERRY_RUN_ID: "r-md" });
+  assert.equal(byEnv.status, EXIT.OK, byEnv.stderr);
+  assert.match(byEnv.stderr, /^run r-md -> /m);
+  const newest = reportIn(root, ["--format", "json"]);
+  assert.equal(newest.status, EXIT.OK, newest.stderr);
+  assert.match(newest.stderr, /^run r-last -> gold\/runs\/r-last$/m);
+  const noManifest = tmpDir();
+  assert.equal(reportIn(noManifest, ["--run", "x"]).status, EXIT.USAGE);
+});
+
+await test("report: eye findings are review-only — a run with only eye findings exits 0, Karat 24, listed under Needs review (never an error)", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, pages: PROJECT_MANIFEST.pages });
+  const mk = (id, artifacts) => {
+    json(root, `gold/runs/${id}/pipeline.json`, { runId: id, status: "open" });
+    for (const [name, data] of Object.entries(artifacts)) json(root, `gold/runs/${id}/${name}`, data);
+  };
+  const eyeHigh = { id: "eye.spacing:abc123", source: "eye", rule: "eye.spacing", severity: "error", page: "login", message: "cramped header", confidence: 0.82, fix: "add 8px" };
+  const eyeLow = { id: "eye.contrast:def456", source: "eye", rule: "eye.contrast", severity: "error", page: "dashboard", message: "muted text looks faint", confidence: 0.55, fix: "use text-fg" };
+  mk("r-eye", { "check.json": checkArtifact([]), "diff.json": { findings: [] }, "eye.json": { findings: [eyeHigh, eyeLow] } });
+  const r = reportIn(root, ["--run", "r-eye"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const report = readJson(root, "gold/runs/r-eye/report.json");
+  assert.equal(report.karat, 24, "eye never deducts");
+  assert.equal(report.verdict, "PASS");
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.findings.deterministic, [], "an eye finding is never a deterministic finding");
+  assert.deepEqual(report.findings.needsReview.map((i) => `${i.kind}:${i.id}:${i.confidence}`), ["eye:eye.spacing:abc123:0.82", "eye:eye.contrast:def456:0.55"]);
+  assert.equal(report.sources.find((s) => s.id === "eye").status, "review");
+  assert.match(r.stdout.trim(), /^report: r-eye karat=24 errors=0 warns=0 parked=0 eye=2$/);
+  const md = fs.readFileSync(path.join(root, "gold/runs/r-eye/report.md"), "utf8");
+  assert.match(md, /## Needs review \(2\)/);
+  assert.match(md, /never count as an attempt and never deduct Karat/);
+  assert.match(md, /- _eye_ `eye.spacing:abc123` — login — cramped header/);
+  assert.doesNotMatch(md, /## Deterministic findings \([1-9]/);
+  // an eye finding smuggled into check.json is just as harmless
+  mk("r-smuggle", { "check.json": checkArtifact([{ ...eyeHigh, attempts: 3, status: "parked" }]) });
+  const smuggled = reportIn(root, ["--run", "r-smuggle"]);
+  assert.equal(smuggled.status, EXIT.OK, smuggled.stderr);
+  assert.equal(readJson(root, "gold/runs/r-smuggle/report.json").karat, 24);
+  const tracker = AttemptTracker.load(path.join(tmpDir(), "state.json"), 2);
+  const quietFinish = quiet(() => {
+    const run_ = openRun(tmpDir(), structuredClone(DEFAULT_SETTINGS), { runId: "eye-run" });
+    const data = { findings: [{ ...eyeHigh, fingerprint: "f".repeat(40), isNew: true }, finding("slop.glow", "a.tsx:1", "glow")] };
+    const code = finish(run_, { artifact: "check.json", data, tracker, sources: ["eye", "slop"] });
+    return { code, karat: karat(data.findings) };
+  });
+  assert.deepEqual(quietFinish, { code: EXIT.FAIL, karat: 23 }, "only the slop finding vetoes and deducts");
+  assert.equal(tracker.entry("f".repeat(40)), null, "an eye finding is never an attempt");
+  assert.ok(tracker.entry(fingerprint("slop.glow", "a.tsx:1", "glow")));
+});
+
+// --- summary --------------------------------------------------------------------------------------
+
+const failed = results.filter((ok) => !ok).length;
+console.log(`\n${results.length - failed}/${results.length} passed${failed ? `, ${failed} FAILED` : ""}`);
+process.exitCode = failed ? 1 : 0;

@@ -1,0 +1,121 @@
+{
+  "runId": "r-eye01",
+  "base": "main",
+  "pages": [
+    {
+      "id": "login",
+      "role": null,
+      "viewport": "desktop",
+      "theme": "light",
+      "state": null,
+      "status": "unchanged",
+      "pixelRatio": 1,
+      "regions": [],
+      "aria": { "added": [], "removed": [], "nameLosses": [] }
+    },
+    {
+      "id": "checkout",
+      "role": null,
+      "viewport": "desktop",
+      "theme": "dark",
+      "state": null,
+      "status": "broken",
+      "pixelRatio": 1,
+      "regions": [
+        {
+          "id": "r-1",
+          "x": 100,
+          "y": 50,
+          "width": 300,
+          "height": 60,
+          "crops": {
+            "baseline": "crops/checkout--r-1-baseline.png",
+            "candidate": "crops/checkout--r-1-candidate.png",
+            "annotated": "crops/checkout--r-1-annotated.png"
+          },
+          "elementIndexes": [1, 2, 3]
+        },
+        {
+          "id": "r-2",
+          "x": 0,
+          "y": 200,
+          "width": 50,
+          "height": 50,
+          "crops": {
+            "baseline": "crops/checkout--r-2-baseline.png",
+            "candidate": "crops/checkout--r-2-candidate.png",
+            "annotated": null
+          },
+          "elementIndexes": [4]
+        }
+      ],
+      "aria": { "added": [], "removed": [], "nameLosses": [] }
+    },
+    {
+      "id": "alerts",
+      "role": "admin",
+      "viewport": "desktop",
+      "theme": "light",
+      "state": null,
+      "status": "changed",
+      "pixelRatio": 1,
+      "regions": [
+        {
+          "id": "r-1",
+          "x": 100,
+          "y": 50,
+          "width": 300,
+          "height": 120,
+          "crops": {
+            "baseline": "crops/alerts--r-1-baseline.png",
+            "candidate": "crops/alerts--r-1-candidate.png",
+            "annotated": "crops/alerts--r-1-annotated.png"
+          },
+          "elementIndexes": [1, 2]
+        }
+      ],
+      "aria": { "added": [], "removed": [], "nameLosses": [] }
+    },
+    {
+      "id": "dashboard",
+      "role": null,
+      "viewport": "mobile",
+      "theme": "light",
+      "state": "empty",
+      "status": "changed",
+      "pixelRatio": 2,
+      "regions": [
+        {
+          "id": "r-1",
+          "x": 0,
+          "y": 0,
+          "width": 400,
+          "height": 10,
+          "crops": {
+            "baseline": "crops/dashboard--r-1-baseline.png",
+            "candidate": "crops/dashboard--r-1-candidate.png",
+            "annotated": "crops/dashboard--r-1-annotated.png"
+          },
+          "elementIndexes": [6, 7]
+        },
+        {
+          "id": "r-2",
+          "x": 0,
+          "y": 20,
+          "width": 300,
+          "height": 200,
+          "crops": {
+            "baseline": "crops/dashboard--r-2-baseline.png",
+            "candidate": "crops/dashboard--r-2-candidate.png",
+            "annotated": "crops/dashboard--r-2-annotated.png"
+          },
+          "elementIndexes": [5]
+        }
+      ],
+      "aria": { "added": [], "removed": [], "nameLosses": [] }
+    }
+  ],
+  "endpoints": [],
+  "findings": [],
+  "parked": []
+}

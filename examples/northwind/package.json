@@ -1,0 +1,9 @@
+{
+  "name": "northwind-console-example",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static example app for the goldberry end-to-end proof (no dependencies, no build step)",
+  "scripts": {
+    "start": "node server.js --port 4173"
+  }
+}

@@ -1,0 +1,7 @@
+[
+  {"id":"al-1042","severity":"critical","endpoint":"api-checkout.internal","policy":"p95 latency above 400 ms","state":"open","age":"4m","notified":true},
+  {"id":"al-1041","severity":"warning","endpoint":"billing-worker-2","policy":"queue depth above 1 000","state":"open","age":"18m","notified":true},
+  {"id":"al-1038","severity":"warning","endpoint":"auth-edge.eu","policy":"error rate above 2 %","state":"open","age":"41m","notified":false},
+  {"id":"al-1036","severity":"info","endpoint":"reports-cron","policy":"job ran longer than 30 min","state":"silenced","age":"2h","notified":false},
+  {"id":"al-1033","severity":"critical","endpoint":"db-primary","policy":"replica lag above 30 s","state":"resolved","age":"6h","notified":true}
+]

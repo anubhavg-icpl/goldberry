@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "settings": {
+    "app": {
+      "baseUrl": "http://localhost:5173",
+      "startCommand": "npm run dev -- --port {port}",
+      "installCommand": "npm ci",
+      "readyPath": "/",
+      "readyTimeoutMs": 60000,
+      "settleMs": 500
+    },
+    "ports": {
+      "candidate": 5173,
+      "baseline": 3100
+    },
+    "baseline": {
+      "ref": "main",
+      "worktreeDir": "gold/worktrees"
+    },
+    "browser": {
+      "binary": "agent-browser"
+    },
+    "capture": {
+      "viewports": [
+        {
+          "name": "desktop",
+          "width": 1440,
+          "height": 900
+        },
+        {
+          "name": "tablet",
+          "width": 1024,
+          "height": 768
+        },
+        {
+          "name": "mobile",
+          "width": 390,
+          "height": 844
+        }
+      ],
+      "themes": [
+        "light"
+      ],
+      "themeAttribute": null,
+      "ignore": {
+        "apiFields": [
+          "**.createdAt",
+          "**.updatedAt",
+          "**.requestId",
+          "**.traceId"
+        ],
+        "pagePaths": []
+      },
+      "pixelThreshold": 0.1,
+      "minRegionArea": 16
+    },
+    "perf": {
+      "lcp": 2500,
+      "cls": 0.1,
+      "ttfb": 800,
+      "fcp": 1800,
+      "regressionRatio": 1.25
+    },
+    "phase": {
+      "enabled": false,
+      "skillDir": null,
+      "baseline": "phase-baseline.json",
+      "paths": [
+        "src"
+      ]
+    },
+    "vision": {
+      "primary": {
+        "provider": "pi",
+        "model": "zai/glm-5.4",
+        "command": null,
+        "timeoutMs": 120000
+      },
+      "second": null,
+      "consensus": "both-flag",
+      "maxRegions": 20
+    },
+    "slop": {
+      "include": [
+        "**/*.tsx",
+        "**/*.jsx",
+        "**/*.vue",
+        "**/*.svelte",
+        "**/*.html",
+        "**/*.css",
+        "**/*.scss"
+      ],
+      "exclude": [
+        "**/node_modules/**",
+        "**/dist/**",
+        "**/build/**",
+        "gold/**"
+      ],
+      "tokensFile": null,
+      "allowEmoji": false,
+      "extraPlaceholders": [],
+      "rules": {}
+    },
+    "openapi": {
+      "candidate": null,
+      "baseline": null
+    },
+    "tests": {
+      "playwrightCommand": "npx playwright test --config gold/playwright.config.ts",
+      "unitCommand": "npx vitest run --config gold/unit/vitest.config.ts"
+    },
+    "bombadil": {
+      "enabled": false,
+      "timeLimit": "5m",
+      "spec": "gold/properties.ts",
+      "args": []
+    },
+    "safeHosts": [],
+    "protected": [
+      "gold/tests/**",
+      "gold/unit/**",
+      "gold/ACCEPTANCE.md",
+      "gold/STANDARD.md",
+      "gold/DESIGN.md",
+      "gold/copy.md",
+      "gold/manifest.json",
+      "gold/properties.ts",
+      "gold/playwright.config.ts",
+      "gold/baselines/a11y-known.json"
+    ],
+    "attempts": {
+      "max": 2
+    }
+  },
+  "roles": [
+    {
+      "id": "admin",
+      "storageState": "gold/auth/admin.json"
+    },
+    {
+      "id": "viewer",
+      "storageState": "gold/auth/viewer.json"
+    }
+  ],
+  "pages": [
+    {
+      "id": "login",
+      "path": "/login",
+      "roles": []
+    },
+    {
+      "id": "dashboard",
+      "path": "/",
+      "roles": [
+        "admin",
+        "viewer"
+      ],
+      "frozen": true
+    },
+    {
+      "id": "alerts",
+      "path": "/alerts",
+      "roles": [
+        "admin",
+        "viewer"
+      ],
+      "dismiss": [
+        "[aria-label='Dismiss announcement']"
+      ],
+      "states": [
+        {
+          "id": "empty",
+          "query": "fixture=empty"
+        }
+      ]
+    },
+    {
+      "id": "alert-detail",
+      "path": "/alerts/{id}",
+      "roles": [
+        "admin",
+        "viewer"
+      ]
+    },
+    {
+      "id": "endpoints",
+      "path": "/endpoints",
+      "roles": [
+        "admin"
+      ]
+    },
+    {
+      "id": "policies",
+      "path": "/policies",
+      "roles": [
+        "admin"
+      ]
+    },
+    {
+      "id": "settings",
+      "path": "/settings",
+      "roles": [
+        "admin",
+        "viewer"
+      ]
+    },
+    {
+      "id": "users",
+      "path": "/users",
+      "roles": [
+        "admin"
+      ],
+      "states": [
+        {
+          "id": "empty",
+          "query": "fixture=empty"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "id": "me",
+      "method": "GET",
+      "path": "/api/v1/me",
+      "roles": [
+        "admin",
+        "viewer"
+      ],
+      "headers": {}
+    },
+    {
+      "id": "alerts",
+      "method": "GET",
+      "path": "/api/v1/alerts",
+      "roles": [
+        "admin",
+        "viewer"
+      ],
+      "headers": {}
+    },
+    {
+      "id": "alert-by-id",
+      "method": "GET",
+      "path": "/api/v1/alerts/{id}",
+      "roles": [
+        "admin",
+        "viewer"
+      ],
+      "headers": {}
+    },
+    {
+      "id": "endpoints",
+      "method": "GET",
+      "path": "/api/v1/endpoints",
+      "roles": [
+        "admin"
+      ],
+      "headers": {}
+    },
+    {
+      "id": "policies",
+      "method": "GET",
+      "path": "/api/v1/policies",
+      "roles": [
+        "admin"
+      ],
+      "headers": {}
+    },
+    {
+      "id": "users",
+      "method": "GET",
+      "path": "/api/v1/users",
+      "roles": [
+        "admin"
+      ],
+      "headers": {}
+    }
+  ],
+  "experiments": [
+    {
+      "flag": "new-nav",
+      "variants": [
+        "A",
+        "B"
+      ],
+      "param": "gbxp",
+      "header": null
+    },
+    {
+      "flag": "alert-layout",
+      "variants": [
+        "A",
+        "B",
+        "C"
+      ],
+      "param": "gbxp",
+      "header": "X-Experiment"
+    }
+  ]
+}

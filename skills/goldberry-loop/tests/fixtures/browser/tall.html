@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture Tall</title>
+  <style>
+    html, body { margin: 0; }
+    .canvas { position: relative; height: 2245px; }
+    .canvas h1 { position: absolute; top: 0; left: 0; margin: 0; }
+    /* the element below the fold: its top is at y = 2200 of a 2245 px document */
+    #deep { position: absolute; top: 2200px; left: 40px; }
+  </style>
+</head>
+<body>
+  <main class="canvas">
+    <h1>Tall</h1>
+    <button id="deep" type="button">Deep</button>
+  </main>
+</body>
+</html>

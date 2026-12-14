@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alerts · Northwind Console</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body data-page="alerts">
+  <aside class="sidebar">
+    <p class="brand"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="2" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>Northwind Console</p>
+    <nav aria-label="Primary"><ul class="nav"></ul></nav>
+  </aside>
+  <main class="content">
+    <div class="topbar"><h1>Alerts</h1><span class="env">production · eu-central-1</span></div>
+    <div class="error" role="alert">The alert list could not be loaded. Retry in a minute.</div>
+    <form class="toolbar" aria-label="Filter alerts">
+      <div class="field"><label for="severity">Severity</label><select id="severity"><option>Any</option><option>Critical</option><option>Warning</option><option>Info</option></select></div>
+      <div class="field"><label for="state">State</label><select id="state"><option>Open</option><option>Silenced</option><option>Resolved</option></select></div>
+      <div class="field"><label for="policy">Policy</label><input type="text" id="policy" placeholder="p95 latency"></div>
+      <button type="submit" class="button-secondary">Apply filters</button>
+    </form>
+    <section class="section" aria-labelledby="alerts-title">
+      <h2 id="alerts-title">Open alerts</h2>
+      <div class="table-wrap" tabindex="0">
+        <table class="alerts-table">
+          <colgroup>
+            <col class="w18">
+            <col class="w30">
+            <col class="w26">
+            <col class="w16">
+            <col class="w10">
+          </colgroup>
+          <thead><tr><th scope="col">Severity</th><th scope="col">Endpoint</th><th scope="col">Policy</th><th scope="col">State</th><th scope="col">Age</th></tr></thead>
+          <tbody id="alert-rows"></tbody>
+        </table>
+        <p class="empty" id="alert-empty" hidden>No alerts match the current filters.</p>
+      </div>
+    </section>
+  </main>
+  <script src="/public/app.js"></script>
+</body>
+</html>

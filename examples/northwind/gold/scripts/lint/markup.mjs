@@ -1,0 +1,120 @@
+/**
+ * Markup rules:
+ *   slop.heading-skip, a11y.img-alt, a11y.icon-button-name, a11y.positive-tabindex,
+ *   a11y.outline-none, a11y.placeholder-as-label
+ */
+import { attrValue, findDecls, hasAttr } from "./util.mjs";
+
+export const headingSkip = {
+  id: "slop.heading-skip",
+  severity: "error",
+  fix: "use the next heading level in order (h1 → h2 → h3); style the size with classes",
+  scan(ctx) {
+    let last = null;
+    for (const m of ctx.structure.matchAll(/<h([1-6])(?=[\s/>])/g)) {
+      const level = Number(m[1]);
+      if (last !== null && level > last + 1 && level >= 3) {
+        ctx.emit(ctx.lineOf(m.index), `heading skip (h${last} → h${level})`);
+      }
+      last = level;
+    }
+  },
+};
+
+export const imgAlt = {
+  id: "a11y.img-alt",
+  severity: "error",
+  fix: 'add a meaningful alt, or alt="" for decorative images',
+  scan(ctx) {
+    for (const tag of ctx.tags("img")) {
+      if (!hasAttr(tag.attrs, "alt")) ctx.emit(tag.line, "<img> without an alt attribute");
+    }
+  },
+};
+
+const NAME_ATTRS = ["aria-label", "aria-labelledby", "title"];
+const ICON = /<svg\b|<i\b/;
+
+export const iconButtonName = {
+  id: "a11y.icon-button-name",
+  severity: "error",
+  fix: 'add aria-label naming the action (e.g. aria-label="Close")',
+  scan(ctx) {
+    for (const tag of ctx.tags("button")) {
+      if (tag.selfClosing || NAME_ATTRS.some((name) => hasAttr(tag.attrs, name))) continue;
+      const close = ctx.structure.indexOf("</button>", tag.end);
+      if (close === -1) continue;
+      const content = ctx.structure.slice(tag.end + 1, close);
+      if (!ICON.test(content) || /sr-only|visually-hidden/.test(content)) continue;
+      // svg elements are opaque (a <title> inside names them); <i> is unwrapped so its text counts as the label.
+      const text = content
+        .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/g, "")
+        .replace(/<\/?i\b[^>]*>/g, "")
+        .replace(/<[^>]*>/g, "");
+      if (/[A-Za-z0-9{]/.test(text)) continue;
+      ctx.emit(tag.line, "icon-only button without an accessible name");
+    }
+  },
+};
+
+const TABINDEX = /\btab[iI]ndex\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([^}]*)\})/g;
+
+export const positiveTabindex = {
+  id: "a11y.positive-tabindex",
+  severity: "error",
+  fix: "remove tabIndex (or use tabIndex={0}) so the DOM order decides",
+  scan(ctx) {
+    for (const m of ctx.structure.matchAll(TABINDEX)) {
+      const value = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+      if (/^\+?\d+$/.test(value) && Number(value) > 0) ctx.emit(ctx.lineOf(m.index), `positive tabIndex (${value})`);
+    }
+  },
+};
+
+const FOCUS_STYLE = /\bring\b|\bfocus-visible:|\bfocus:/;
+const TW_OUTLINE_NONE = /\b(?:[\w-]+:)*outline-none\b/g;
+const FOCUS_RULE = /focus/i;
+
+export const outlineNone = {
+  id: "a11y.outline-none",
+  severity: "warn",
+  fix: "keep a visible focus indicator: a focus-visible ring token, or an outline in a :focus rule",
+  scan(ctx) {
+    if (ctx.kind !== "css") {
+      ctx.eachCodeLine((line, text) => {
+        if (/\boutline\s*:\s*["'`]?(?:none|0)\b/.test(text) && !/\bbox-?shadow\b|\bring\b/.test(text)) {
+          ctx.emit(line, 'inline style outline: none without a focus style');
+          return;
+        }
+        if (!/\boutline-none\b/.test(text)) return;
+        // `focus:outline-none` alone removes the indicator; a ring or another focus style on the line restores it.
+        if (!FOCUS_STYLE.test(text.replace(TW_OUTLINE_NONE, ""))) ctx.emit(line, "outline-none without a focus style in the same className");
+      });
+    }
+    for (const block of ctx.blocks()) {
+      const selectors = [...block.parents, block.selector].join(" ");
+      for (const d of findDecls(block.decls, ["outline"]).filter((d) => /^(none|0)\b/.test(d.value.trim()))) {
+        if (!FOCUS_RULE.test(selectors)) ctx.emit(ctx.lineOf(block.declStart + d.index), `outline: ${d.value.trim()} without a :focus rule for "${block.selector}"`);
+      }
+    }
+  },
+};
+
+const LABEL_ATTRS = ["aria-label", "aria-labelledby", "name"];
+const LABELLED_BY = /\b(?:htmlFor|for)\s*=\s*["']([^"']+)["']/g;
+
+export const placeholderAsLabel = {
+  id: "a11y.placeholder-as-label",
+  severity: "warn",
+  fix: "add a visible <label for> or an aria-label; a placeholder is not a label",
+  scan(ctx) {
+    const labelled = new Set([...ctx.code.matchAll(LABELLED_BY)].map((m) => m[1]));
+    for (const tag of ctx.tags("input")) {
+      if (!hasAttr(tag.attrs, "placeholder") || LABEL_ATTRS.some((name) => hasAttr(tag.attrs, name))) continue;
+      const id = attrValue(tag.attrs, "id");
+      if (id && labelled.has(id)) continue;
+      const placeholder = attrValue(tag.attrs, "placeholder");
+      ctx.emit(tag.line, `input with placeholder "${placeholder ?? ""}" but no label`);
+    }
+  },
+};

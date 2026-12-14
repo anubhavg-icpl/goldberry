@@ -1,0 +1,7 @@
+[
+  {"id":"ep-01","name":"api-checkout.internal","region":"eu-central-1","status":"warn","latencyMs":412,"lastCheck":"09:41","intervalSeconds":30},
+  {"id":"ep-02","name":"billing-worker-2","region":"eu-central-1","status":"healthy","latencyMs":88,"lastCheck":"09:41","intervalSeconds":60},
+  {"id":"ep-03","name":"auth-edge.eu","region":"eu-west-1","status":"healthy","latencyMs":54,"lastCheck":"09:42","intervalSeconds":15},
+  {"id":"ep-04","name":"reports-cron","region":"us-east-1","status":"healthy","latencyMs":130,"lastCheck":"09:40","intervalSeconds":300},
+  {"id":"ep-05","name":"db-primary","region":"eu-central-1","status":"ok","latencyMs":21,"lastCheck":"09:42","intervalSeconds":10}
+]

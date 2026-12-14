@@ -1,0 +1,9 @@
+{
+  "runId": "r-closed",
+  "createdAt": "2026-12-14T09:00:00.000Z",
+  "cwd": "/fixture/project",
+  "headSha": null,
+  "base": "main",
+  "status": "closed",
+  "closedAt": "2026-12-14T09:05:00.000Z"
+}

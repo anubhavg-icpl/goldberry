@@ -1,0 +1,12 @@
+# goldberry template: adapt every [...] bracket; delete this comment when done
+#
+# CODEOWNERS for the gold standard (P2/P3): a human approves `gold/` once, tools
+# judge every run afterwards. Move this file to the repo root as CODEOWNERS
+# (GitHub: /CODEOWNERS, /.github/CODEOWNERS or /docs/CODEOWNERS; GitLab: /CODEOWNERS)
+# and replace @your-team with the team that owns the UI standard.
+# A commit that edits both app code and these paths is rejected by `node gold/scripts/check.mjs`.
+
+/gold/                @your-team
+/gold/tests/          @your-team
+/gold/unit/           @your-team
+/gold/baselines/      @your-team

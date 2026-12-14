@@ -1,0 +1,80 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Users API", "version": "1.0.0" },
+  "paths": {
+    "/users": {
+      "get": {
+        "summary": "List users",
+        "parameters": [
+          { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer" } },
+          { "name": "status", "in": "query", "required": false, "schema": { "type": "string", "enum": ["active", "invited", "disabled"] } },
+          { "name": "X-Tenant", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserList" } } } },
+          "401": { "description": "unauthorized" },
+          "default": { "description": "error" }
+        }
+      },
+      "post": {
+        "summary": "Create a user",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewUser" } } } },
+        "responses": { "201": { "description": "created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } } }
+      },
+      "delete": { "summary": "Purge users", "responses": { "204": { "description": "done" } } }
+    },
+    "/users/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "One user",
+        "responses": {
+          "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } },
+          "404": { "description": "missing" }
+        }
+      },
+      "patch": {
+        "summary": "Update a user",
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserPatch" } } } },
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } } }
+      }
+    },
+    "/health": { "get": { "summary": "Health", "responses": { "200": { "description": "ok" } } } }
+  },
+  "components": {
+    "schemas": {
+      "User": {
+        "type": "object",
+        "required": ["id", "email"],
+        "properties": {
+          "id": { "type": "string" },
+          "email": { "type": "string", "format": "email" },
+          "name": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "invited", "disabled"] },
+          "address": { "$ref": "#/components/schemas/Address" },
+          "roles": { "type": "array", "items": { "$ref": "#/components/schemas/Role" } },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Address": { "type": "object", "properties": { "city": { "type": "string" }, "zip": { "type": "string" } } },
+      "Role": { "type": "object", "properties": { "name": { "type": "string" }, "level": { "type": "integer" } } },
+      "UserList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/User" } },
+          "nextCursor": { "type": "string", "nullable": true }
+        }
+      },
+      "NewUser": {
+        "type": "object",
+        "required": ["email"],
+        "properties": {
+          "email": { "type": "string" },
+          "name": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "invited"] }
+        }
+      },
+      "UserPatch": { "allOf": [{ "$ref": "#/components/schemas/User" }, { "type": "object", "properties": { "reason": { "type": "string" } } }] }
+    }
+  }
+}

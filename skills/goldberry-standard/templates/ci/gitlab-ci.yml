@@ -1,0 +1,74 @@
+# goldberry template: adapt every [...] bracket; delete this comment when done
+#
+# gold/ is committed: nothing is generated in CI. Runner image needs Node >= 22 and agent-browser >= 0.44.0:
+#   npm install -g agent-browser && agent-browser install
+# Every gold script supports --help and --dry-run. The MR job may run
+# `node gold/scripts/check.mjs --base <ref> --level quick` as a fast first gate.
+# before any gold script runs (no Playwright/Chromium install for gold; the project's
+# own Playwright tests install what they need). Set GOLDBERRY_VISION_API_KEY as a
+# masked CI variable to enable the eye stage; without it the stage is skipped.
+#
+# Exit codes: 0 pass, 1 findings (fails the job: fix and push), 2 environment
+# (fix the runner), 3 parked: attempts.max failed fixes, a human must review and
+# run `node gold/scripts/frame.mjs --reset`.
+# Safety: gold scripts send GET requests only, to hosts outside settings.safeHosts.
+#
+# Locally an agent loops on ONE command: `node gold/scripts/frame.mjs --base <ref>`.
+
+stages: [check]
+
+variables:
+  GOLDBERRY_RUN_ID: ci-$CI_PIPELINE_ID
+  GIT_DEPTH: 0
+
+.mr:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  before_script:
+    - npm install -g agent-browser && agent-browser install
+  # The full check includes the project's unit command (tests.unitCommand)
+  script:
+    - node gold/scripts/check.mjs --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+    - node gold/scripts/diff.mjs --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+    - node gold/scripts/report.mjs --out report.md
+  after_script:
+    - cat report.md || true
+  artifacts:
+    when: always
+    paths: [gold/runs/, report.md]
+    expire_in: 1 week
+
+gold:mr:
+  extends: .mr
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $GOLDBERRY_VISION_API_KEY == null
+
+gold:mr:eye:
+  extends: .mr
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $GOLDBERRY_VISION_API_KEY != null
+  script:
+    - node gold/scripts/check.mjs --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+    - node gold/scripts/diff.mjs --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+    - node gold/scripts/eye.mjs
+    - node gold/scripts/report.mjs --out report.md
+
+# Nightly: the full frame with every experiment variant. The unattended agent never
+# fixes: a non-PASS verdict files ONE issue with report.md attached, and
+# VERDICT: PARKED means a human must run `node gold/scripts/frame.mjs --reset`.
+# Perf findings (lcp, cls, ttfb, fcp) are warn-only.
+gold:nightly:
+  stage: check
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+  before_script:
+    - npm install -g agent-browser && agent-browser install
+  script:
+    - node gold/scripts/frame.mjs --level full --experiments all --eye --out report.md
+  after_script:
+    - cat report.md || true
+  artifacts:
+    when: always
+    paths: [gold/runs/, report.md]
+    expire_in: 1 week

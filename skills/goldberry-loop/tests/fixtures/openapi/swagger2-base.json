@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Orders API", "version": "1.0.0" },
+  "paths": {
+    "/orders": {
+      "get": {
+        "parameters": [{ "name": "limit", "in": "query", "type": "integer", "required": false }],
+        "responses": { "200": { "description": "ok", "schema": { "$ref": "#/definitions/OrderList" } } }
+      },
+      "post": {
+        "parameters": [{ "name": "body", "in": "body", "schema": { "$ref": "#/definitions/NewOrder" } }],
+        "responses": { "201": { "description": "created", "schema": { "$ref": "#/definitions/Order" } } }
+      }
+    }
+  },
+  "definitions": {
+    "Order": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" }, "total": { "type": "number" }, "note": { "type": "string" } } },
+    "OrderList": { "type": "object", "properties": { "items": { "type": "array", "items": { "$ref": "#/definitions/Order" } } } },
+    "NewOrder": { "type": "object", "required": ["total"], "properties": { "total": { "type": "number" }, "note": { "type": "string" }, "channel": { "type": "string", "enum": ["web", "app"] } } }
+  }
+}

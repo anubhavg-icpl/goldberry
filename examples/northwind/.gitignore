@@ -1,0 +1,6 @@
+gold/runs/
+gold/worktrees/
+gold/state.json
+gold/loop.json
+gold/auth/
+node_modules/

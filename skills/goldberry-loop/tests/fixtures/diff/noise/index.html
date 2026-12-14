@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme — Status</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; }
+    .status { padding: 16px; border: 1px solid #cbd2d9; border-radius: 8px; width: 320px; }
+    .clock { font-size: 24px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Status</h1>
+    <p class="status">All systems operational. <span class="clock" id="clock" aria-hidden="true">--:--:--</span></p>
+  </main>
+  <script>
+    setInterval(function () {
+      document.getElementById("clock").textContent = new Date().toTimeString();
+    }, 200);
+  </script>
+</body>
+</html>

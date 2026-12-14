@@ -1,0 +1,91 @@
+diff --git a/api/alerts.json b/api/alerts.json
+index 280e476..daf5274 100644
+--- a/api/alerts.json
++++ b/api/alerts.json
+@@ -1,7 +1,7 @@
+ [
+-  {"id":"al-1042","severity":"critical","endpoint":"api-checkout.internal","policy":"p95 latency above 400 ms","state":"open","age":"4m","notified":true},
+-  {"id":"al-1041","severity":"warning","endpoint":"billing-worker-2","policy":"queue depth above 1 000","state":"open","age":"18m","notified":true},
+-  {"id":"al-1038","severity":"warning","endpoint":"auth-edge.eu","policy":"error rate above 2 %","state":"open","age":"41m","notified":false},
+-  {"id":"al-1036","severity":"info","endpoint":"reports-cron","policy":"job ran longer than 30 min","state":"silenced","age":"2h","notified":false},
+-  {"id":"al-1033","severity":"critical","endpoint":"db-primary","policy":"replica lag above 30 s","state":"resolved","age":"6h","notified":true}
++  {"id":"al-1042","severity":"critical","endpoint":"api-checkout.internal","policy":"p95 latency above 400 ms","state":"open","age":"4m"},
++  {"id":"al-1041","severity":"warning","endpoint":"billing-worker-2","policy":"queue depth above 1 000","state":"open","age":"18m"},
++  {"id":"al-1038","severity":"warning","endpoint":"auth-edge.eu","policy":"error rate above 2 %","state":"open","age":"41m"},
++  {"id":"al-1036","severity":"info","endpoint":"reports-cron","policy":"job ran longer than 30 min","state":"silenced","age":"2h"},
++  {"id":"al-1033","severity":"critical","endpoint":"db-primary","policy":"replica lag above 30 s","state":"resolved","age":"6h"}
+ ]
+diff --git a/public/alerts.html b/public/alerts.html
+index e133db1..718c7f2 100644
+--- a/public/alerts.html
++++ b/public/alerts.html
+@@ -12,8 +12,8 @@
+     <nav aria-label="Primary"><ul class="nav"></ul></nav>
+   </aside>
+   <main class="content">
+-    <div class="topbar"><h1>Alerts</h1><span class="env">production · eu-central-1</span></div>
+-    <div class="error" role="alert">The alert list could not be loaded. Retry in a minute.</div>
++    <div class="topbar"><h1>Alerts</h1><span class="env">production · eu-central-1</span><span class="meta">On call: John Doe</span></div>
++    <div class="error" role="alert">Something went wrong. Please try again later.</div>
+     <form class="toolbar" aria-label="Filter alerts">
+       <div class="field"><label for="severity">Severity</label><select id="severity"><option>Any</option><option>Critical</option><option>Warning</option><option>Info</option></select></div>
+       <div class="field"><label for="state">State</label><select id="state"><option>Open</option><option>Silenced</option><option>Resolved</option></select></div>
+@@ -22,7 +22,7 @@
+     </form>
+     <section class="section" aria-labelledby="alerts-title">
+       <h2 id="alerts-title">Open alerts</h2>
+-      <div class="table-wrap" tabindex="0">
++      <div class="table-wrap wide" tabindex="0">
+         <table class="alerts-table">
+           <colgroup>
+             <col class="w18">
+diff --git a/public/app.js b/public/app.js
+index 2888197..86b93fd 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -88,9 +88,9 @@
+     document.querySelector("#endpoint-rows").innerHTML = endpoints.map(function (e) {
+       return (
+         '<tr><td><code>' + e.name + "</code></td><td>" + e.region + '</td><td><span class="status ' + e.status + '">' + e.status +
+-        "</span></td><td>" + e.lastCheck + '</td><td><button type="button" class="row-action" data-id="' + e.id + '" aria-label="Open ' + e.name + '">' +
++        "</span></td><td>" + e.lastCheck + '</td><td><button type="button" class="row-action" data-id="' + e.id + '">' +
+         '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3h7v7M13 3 6 10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>' +
+-        '<span>Open</span></button></td></tr>'
++        '</button></td></tr>'
+       );
+     }).join("");
+   }
+diff --git a/public/styles.css b/public/styles.css
+index 554f9f8..c780297 100644
+--- a/public/styles.css
++++ b/public/styles.css
+@@ -191,6 +191,16 @@ code {
+   font-variant-numeric: tabular-nums;
+ }
+ 
++.kpi:first-child {
++  order: 1;
++  background: var(--accent-soft);
++  border-color: var(--accent);
++}
++
++.kpi .value {
++  color: var(--accent);
++}
++
+ .kpi .hint {
+   color: var(--muted);
+   font-size: 12px;
+@@ -479,3 +489,12 @@ td code {
+   padding: 4px 8px;
+   cursor: pointer;
+ }
++
++/* Alerts: keep every column on one line. */
++.table-wrap.wide {
++  overflow-x: visible;
++}
++
++.alerts-table {
++  width: 960px;
++}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "settings": {
+    "vision": {
+      "primary": { "provider": "pi", "model": "zai/glm-5.4", "command": null, "timeoutMs": 120000 },
+      "second": { "provider": "claude", "model": null, "command": null, "timeoutMs": 60000 },
+      "consensus": "both-flag",
+      "maxRegions": 20
+    }
+  },
+  "roles": [],
+  "pages": [
+    { "id": "login", "path": "/login", "roles": [] },
+    { "id": "checkout", "path": "/checkout", "roles": [] },
+    { "id": "alerts", "path": "/alerts", "roles": [], "frozen": true },
+    { "id": "dashboard", "path": "/", "roles": [], "frozen": false }
+  ],
+  "endpoints": [],
+  "experiments": []
+}

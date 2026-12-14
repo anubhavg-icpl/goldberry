@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Settings</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="/">Acme</a>
+    <a href="/">Home</a>
+    <a href="/users.html">Users</a>
+    <a href="/settings.html">Settings</a>
+    <a href="/about.html"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/></svg></a>
+    <a href="/wide.html">Pricing</a>
+  </nav>
+  <main>
+    <h1>Settings</h1>
+    <form aria-label="Workspace settings">
+      <label for="ws">Workspace name</label>
+      <input id="ws" name="ws" type="text" value="Acme">
+      <label for="notify"><input id="notify" name="notify" type="checkbox" checked> Email notifications</label>
+      <label for="theme">Theme</label>
+      <select id="theme" name="theme"><option>System</option><option>Light</option><option>Dark</option></select>
+      <button type="submit" class="primary">Save settings</button>
+    </form>
+  </main>
+</body>
+</html>

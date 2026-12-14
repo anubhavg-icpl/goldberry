@@ -1,0 +1,18 @@
+/* comment: lorem ipsum John Doe */
+.hero {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.card {
+  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, 0.2);
+}
+.glow { box-shadow: 0 0 0 1px red, 0 0 20px #0ff; }
+.text-glow { text-shadow: 0 0 8px #fff; }
+.a { transition: all 0.2s; }
+.b { transition-property: width, height; }
+@keyframes grow {
+  from { top: 0; }
+}
+.c { outline: none; }

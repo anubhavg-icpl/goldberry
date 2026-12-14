@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Home</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="/">Acme</a>
+    <a href="/">Home</a>
+    <a href="/users.html">Users</a>
+    <a href="/settings.html">Settings</a>
+    <a href="/about.html"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/></svg></a>
+    <a href="/wide.html">Pricing</a>
+  </nav>
+  <main>
+    <section class="hero">
+      <h1 id="hero-title">Ship UI with confidence</h1>
+      <p>Acme compares every screen against the baseline.</p>
+      <button class="cta" id="get-started" type="button">Get started</button>
+    </section>
+    <section class="cards" aria-label="Features">
+      <article class="card"><h2>Snapshots</h2><p>Pixel diffs with regions.</p></article>
+      <article class="card"><h2>ARIA</h2><p>Accessible names, diffed.</p></article>
+      <article class="card"><h2>API</h2><p>Response contracts, pinned.</p></article>
+    </section>
+  </main>
+  <script>
+    (function () {
+      var variant = new URLSearchParams(location.search).get("gbxp");
+      if (variant === "new-nav:B") document.getElementById("hero-title").textContent = "Ship UI with a brand new nav";
+    })();
+  </script>
+</body>
+</html>

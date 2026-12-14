@@ -1,0 +1,88 @@
+# goldberry template: adapt every [...] bracket; delete this comment when done
+# Save as .github/workflows/goldberry.yml. gold/ is committed: nothing is generated
+# in CI. The runner needs Node >= 22 and agent-browser >= 0.44.0:
+#   npm install -g agent-browser && agent-browser install
+# Every gold script supports --help and --dry-run. The MR job may run
+# `node gold/scripts/check.mjs --base <ref> --level quick` as a fast first gate.
+# before any gold script runs (no Playwright/Chromium install for gold; the project's
+# own Playwright tests install what they need). Set the GOLDBERRY_VISION_API_KEY
+# repository secret to enable the eye stage; without it the step is skipped.
+#
+# Exit codes: 0 pass, 1 findings (fails the job: fix and push), 2 environment
+# (fix the runner), 3 parked: attempts.max failed fixes, a human must review and
+# run `node gold/scripts/frame.mjs --reset`.
+# Safety: gold scripts send GET requests only, to hosts outside settings.safeHosts.
+#
+# Locally an agent loops on ONE command: `node gold/scripts/frame.mjs --base <ref>`.
+name: goldberry
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 3 * * *" # nightly; needs the default branch as schedule target
+
+permissions:
+  contents: read
+  issues: write # the nightly job files one issue on a non-PASS verdict
+
+env:
+  GOLDBERRY_RUN_ID: ci-${{ github.run_id }}
+
+jobs:
+  mr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g agent-browser && agent-browser install
+      - run: node gold/scripts/check.mjs --base "origin/${{ github.event.pull_request.base.ref }}" # includes tests.unitCommand
+      - run: node gold/scripts/diff.mjs --base "origin/${{ github.event.pull_request.base.ref }}"
+      - run: node gold/scripts/eye.mjs
+        if: ${{ env.GOLDBERRY_VISION_API_KEY != '' }}
+        env:
+          GOLDBERRY_VISION_API_KEY: ${{ secrets.GOLDBERRY_VISION_API_KEY }}
+      - run: node gold/scripts/report.mjs --out report.md
+      - run: cat report.md
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gold-runs
+          path: |
+            gold/runs/
+            report.md
+          retention-days: 7
+
+  # Nightly: the full frame with every experiment variant. The unattended agent never
+  # fixes: a non-PASS verdict files ONE issue with report.md attached, and
+  # VERDICT: PARKED means a human must run `node gold/scripts/frame.mjs --reset`.
+  # Perf findings (lcp, cls, ttfb, fcp) are warn-only.
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g agent-browser && agent-browser install
+      - run: node gold/scripts/frame.mjs --level full --experiments all --eye --out report.md
+        env:
+          GOLDBERRY_VISION_API_KEY: ${{ secrets.GOLDBERRY_VISION_API_KEY }}
+      - run: cat report.md
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gold-runs-nightly
+          path: |
+            gold/runs/
+            report.md
+          retention-days: 7

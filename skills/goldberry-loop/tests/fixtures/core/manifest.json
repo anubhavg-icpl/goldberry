@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "settings": {
+    "app": { "baseUrl": "http://localhost:3000", "settleMs": 250, "unknown": 1 },
+    "slop": { "rules": { "slop.glow": "off", "placeholder-name": "warn" }, "extraPlaceholders": ["Northwind Traders"] },
+    "attempts": { "max": 3 },
+    "bogus": { "x": 1 }
+  },
+  "roles": [{ "id": "admin", "storageState": "gold/auth/admin.json" }],
+  "pages": [{ "id": "dashboard", "path": "/", "frozen": true }, { "id": "login", "path": "/login" }],
+  "endpoints": [{ "id": "me", "method": "GET", "path": "/api/me" }],
+  "experiments": [{ "flag": "new-nav", "variants": ["A", "B"], "param": "gbxp" }],
+  "extra": true
+}
