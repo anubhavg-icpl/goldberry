@@ -193,7 +193,7 @@ Only opacity and transform are animated; never layout properties.
 | {motion.easing-enter} | cubic-bezier(0, 0, 0.2, 1) | entering elements |
 | {motion.easing-exit} | cubic-bezier(0.4, 0, 1, 1) | leaving elements |
 
-`prefers-reduced-motion: reduce` sets every duration to {motion.reduced-motion} and removes transforms. An animation loop pauses when off-screen and when the tab is hidden; no state updates happen inside requestAnimationFrame.
+`prefers-reduced-motion: reduce` sets every duration to {motion.reduced-motion} and removes transforms. If the product prefers gentler motion over none under reduced motion, change the token values here and record why and who decided. An animation loop pauses when off-screen and when the tab is hidden; no state updates happen inside requestAnimationFrame.
 
 ## Voice & Content Strategy
 
@@ -325,6 +325,10 @@ Don'ts
 - Don't hide destructive actions behind an unlabelled icon.
 - Don't nest scroll areas inside tables.
 - Don't invent component variants outside the Components section.
+
+A rule that came from a human's correction of your work carries its why and the quote, so the next agent does not argue with it:
+**Keep toasts 320 px wide, never full width.** Why: a full-width toast covers the table's row actions. <!-- 2026-10-14: "the toast hid the Isolate button twice today" -->
+Never write a why the human did not give; mark it *inferred* and ask.
 
 ## Agent Prompt Guide
 

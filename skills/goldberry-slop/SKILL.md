@@ -40,6 +40,8 @@ Read goldberry's principles first.
 
 3. **Fix each finding by the rule's replacement.** Look the rule up in `references/slop-rules.md`: meaning, regex intuition, why it looks machine-made, the specific replacement, severity, override key. Examples: gradient text -> solid colour from the type scale (`text-fg` token); glassmorphism -> a flat surface token with a 1px border; glow -> remove the box-shadow or use the elevation token; placeholder names -> real product nouns from the spec; lorem ipsum -> real copy from the spec or `needs-decision` (P5) when the copy is not specified; vague error -> say what happened and what to do next; generic heading -> a heading that names the content; heading skip -> the next heading level in order.
 
+   A new rule lands as warn in a gold-only MR; each flip to error is its own gold-only MR (slop-rules.md, Adding or raising a rule).
+
 4. **Rerun the same command** after the fixes. A finding still present after 2 failed attempts is parked (exit 3): stop and hand over the ids and what was tried.
 
 5. **Deeper pass (optional, when available).** If the project has installed any of the third-party design reviewers in `references/integrations.md`, run the ones that are present and report only **new** findings that the deterministic rules did not catch (rhythm, hierarchy, typography pairing, copy tone). Their output is LLM or heuristic opinion: it is a review item for a human, never a veto and never a pass (P1). Commands in that file marked `[unverified]` must not be run until verified.

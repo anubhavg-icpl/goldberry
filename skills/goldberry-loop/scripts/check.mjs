@@ -2,10 +2,12 @@
  * check.mjs — the deterministic veto (P1: scripts decide pass/fail, models only flag).
  *
  *   node gold/scripts/check.mjs [--base REF] [--level quick|standard|full]
- *     [--only slop,openapi,trace,guard,a11y,tests,bombadil,phase] [--experiments <flags|all>]
+ *     [--only slop,openapi,trace,guard,fixer,a11y,tests,bombadil,phase] [--experiments <flags|all>]
  *     [--fail-on error|warn] [--reset-attempts] [--dry-run] [--run ID]
  *
- * Levels: quick = slop,openapi,trace,guard; standard (default) = quick + a11y,tests;
+ * Levels: quick = slop,openapi,trace,guard,fixer; standard (default) = quick + a11y,tests;
+ * The fixer check judges only the `+` lines of the change set (skipped without --base); the guard
+ * check also reports diff.devex-config-touched when the developer surface changed.
  * full = standard + bombadil (+ phase when settings.phase.enabled). --only overrides.
  * The a11y stage drives the candidate: the app already answering at app.baseUrl, else
  * app.startCommand on ports.candidate (started before a11y.mjs, stopped when check ends).
@@ -35,6 +37,7 @@ import {
   karatBreakdown,
   loadManifest,
   log,
+  isRuntimePath,
   matchesGlob,
   openRun,
   parseArgs,
@@ -45,9 +48,14 @@ import {
 } from "./common.mjs";
 import { activeRules, lintFile, lintText, markBaseline } from "./lint/index.mjs";
 import { loadTokens } from "./lint/colors.mjs";
+import { changedLines } from "./lint/changed-lines.mjs";
+import { scanFixer } from "./lint/fixer.mjs";
+import { removedSignals } from "./lint/removed.mjs";
+import { findMovementIn, hasReducedMotionGuard } from "./lint/motion-rules.mjs";
+import { braceBlocks, lineIndexer, views, tailwindMajor } from "./lint/util.mjs";
 import { runOpenApi } from "./openapi-diff.mjs";
 import { runTrace } from "./trace.mjs";
-import { runGuard } from "./guard.mjs";
+import { devexTouched, runGuard } from "./guard.mjs";
 import { runTests, runTestExperiments } from "./tests-runner.mjs";
 import { quoteArgs, runBombadil } from "./bombadil.mjs";
 import { DiffEnvError, httpStatus, joinUrl, portOf, startApp } from "./serve.mjs";
@@ -57,7 +65,7 @@ const STATE_FILE = path.join("gold", "state.json");
 
 const SPEC = {
   name: "check",
-  summary: "Runs the deterministic checks and decides pass/fail (guard, slop, openapi, trace, a11y, tests, bombadil, phase).",
+  summary: "Runs the deterministic checks and decides pass/fail (guard, fixer, slop, openapi, trace, a11y, tests, bombadil, phase).",
   flags: {
     base: { type: "string", short: "b", meaning: "git ref to compare against (guard, slop baseline, openapi baseline, a11y stage)" },
     level: { type: "string", default: "standard", meaning: "quick | standard (default) | full" },
@@ -68,7 +76,7 @@ const SPEC = {
     "dry-run": { type: "bool", meaning: "print the a11y/tests/bombadil/phase commands that would be spawned and spawn nothing (exit 0)" },
     run: { type: "string", meaning: "run id to write into (default: GOLDBERRY_RUN_ID, newest open run, or a new run)" },
   },
-  examples: ["--base main", "--only slop,openapi", "--level full --experiments all", "--fail-on warn --base origin/main", "--dry-run --level full"],
+  examples: ["--base main", "--only slop,openapi", "--only fixer,guard --base main", "--level full --experiments all", "--fail-on warn --base origin/main", "--dry-run --level full"],
 };
 
 // --- slop ----------------------------------------------------------------------------------
@@ -86,24 +94,109 @@ function runSlop({ root, settings, base, failOn, rules }) {
   } else files = walkFiles(root, include, exclude);
 
   const tokens = settings.slop.tokensFile ? loadTokens(root, settings.slop.tokensFile) : null;
+  const env = { tailwindMajor: tailwindMajor(root) };
+  const textOf = (file) => fs.readFileSync(path.join(root, file), "utf8");
+  const lines = base ? changedLines(root, base, files) : null;
   const findings = [];
   let isNewCount = 0;
+  let movement = null;
+  let movementFile = null;
   for (const file of files) {
-    const { findings: found, linted } = lintFile(root, file, settings, rules, tokens);
+    const text = textOf(file);
+    const { findings: found, linted } = lintFile(root, file, settings, rules, tokens, env);
     if (!linted) continue;
-    if (base) markBaseline(found, lintText(git.fileAtRef(root, base, file) ?? "", file, settings, rules, tokens));
+    if (base) markBaseline(found, lintText(git.fileAtRef(root, base, file) ?? "", file, settings, rules, tokens, env));
     for (const f of found) {
-      const full = finding(f.rule, `${file}:${f.line}`, f.message, { source: "slop", severity: f.severity, file, line: f.line, snippet: f.snippet, fix: f.fix, isNew: f.isNew !== false });
+      const full = finding(f.rule, `${file}:${f.line}`, f.message, { source: f.source ?? "slop", severity: f.severity, file, line: f.line, snippet: f.snippet, fix: f.fix, isNew: f.isNew !== false });
       if (full.isNew) isNewCount += 1;
       findings.push(full);
     }
+    // a11y.removed-signal: a `-` line of a changed UI file dropped an accessibility signal with no `+` replacement
+    if (lines) {
+      for (const hit of removedSignals(lines.get(file).removed, lines.get(file).added)) {
+        findings.push(finding("a11y.removed-signal", `${file}:${hit.line}`, `${hit.message} in ${file}`, { source: "a11y", severity: "warn", file, line: hit.line, snippet: hit.snippet, fix: REMOVED_FIX }));
+        isNewCount += 1;
+      }
+    }
+    if (!movement) {
+      movement = movementIn(text, file, lines ? new Set(lines.get(file).added.map((l) => l.line)) : null);
+      movementFile = file;
+    }
+  }
+  // a11y.reduced-motion-absent: one finding per run, on the first movement, when no UI or script file carries the guard
+  if (movement && !reducedMotionGuard(root, settings)) {
+    findings.push(
+      finding("a11y.reduced-motion-absent", "ui:movement", `movement is animated (${movement.what}) and no UI or script file has prefers-reduced-motion, motion-reduce:, motion-safe:, MotionConfig reducedMotion or useReducedMotion`, {
+        source: "a11y",
+        file: movementFile,
+        line: movement.line,
+        fix: 'wrap the movement in @media (prefers-reduced-motion: reduce) — or MotionConfig reducedMotion="user" — keeping opacity/colour feedback',
+      }),
+    );
+    isNewCount += 1;
   }
   const changed = base ? ` changed UI file(s) of the changeset` : " file(s)";
   const summary = `${files.length}${changed} linted, ${findings.length} finding(s) (${isNewCount} new)`;
   return { id, status: failingAt(findings, failOn) ? "fail" : "pass", summary, findings, files: files.length };
 }
 
-// --- a11y stage ------------------------------------------------------------------------------
+const REMOVED_FIX = "restore the attribute in the same change, or replace it with an equivalent (aria-labelledby for aria-label, a focus ring for outline)";
+/** Script files that may carry the reduced-motion guard: a `useReducedMotion` hook lives in a .ts file that is not a UI file. */
+const GUARD_SCRIPTS = ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs", "**/*.vue", "**/*.svelte"];
+const GUARD_SKIP = ["**/*.test.*", "**/*.spec.*", "**/*.stories.*", "**/__tests__/**"];
+const CSS_FILE = /\.(?:css|scss|sass|less)$/;
+const JS_FILE = /\.(?:[cm]?[jt]s|[cm]?jsx)$/;
+
+/** True when a UI file or a script file (ts/tsx/js) carries the reduced-motion guard outside a comment. */
+function reducedMotionGuard(root, settings) {
+  const { include, exclude } = settings.slop;
+  for (const file of new Set([...walkFiles(root, include, exclude), ...walkFiles(root, GUARD_SCRIPTS, [...exclude, ...GUARD_SKIP])])) {
+    const ext = path.extname(file).toLowerCase();
+    if (hasReducedMotionGuard(fs.readFileSync(path.join(root, file), "utf8"), { jsx: !CSS_FILE.test(ext) && !JS_FILE.test(ext) })) return true;
+  }
+  return false;
+}
+
+/** The first movement (transition/animation of transform, translate, scale, top, left, height, filter) in a file: { line, what } or null. */
+function movementIn(text, file, addedLines) {
+  const kind = /\.(?:css|scss|sass|less)$/.test(file) ? "css" : "markup";
+  const { code, structure } = views(text, kind);
+  const lineOf = lineIndexer(text);
+  const codeLines = code.split("\n");
+  let blocks = null;
+  return findMovementIn({
+    code,
+    structure,
+    lineOf,
+    eachCodeLine: (fn) => codeLines.forEach((line, i) => fn(i + 1, line)),
+    blocks: () => (blocks ??= braceBlocks(structure, code)),
+  }, addedLines);
+}
+
+/**
+ * The fixer check (fix.* rules): only the lines the change set adds are judged; without --base there is nothing to read.
+ */
+function runFixer({ root, base, failOn }) {
+  const id = "fixer";
+  const skipped = (reason) => ({ id, status: "skipped", summary: `skipped — ${reason}`, reason, findings: [], addedLines: 0 });
+  if (!base) return skipped("no --base: the fixer check reads the added lines of the change set");
+  if (!git.isRepo(root)) return skipped("not a git repository: --base cannot select the changed files");
+  const files = git.changedFiles(root, base).filter((file) => !isRuntimePath(file) && fs.existsSync(path.join(root, file)) && isFile(root, file));
+  const findings = [];
+  let addedLines = 0;
+  for (const [file, { added, hunks }] of changedLines(root, base, files)) {
+    addedLines += added.length;
+    if (added.length === 0 && hunks.length === 0) continue;
+    const text = fs.readFileSync(path.join(root, file), "utf8");
+    for (const f of scanFixer({ file, text, added, hunks })) {
+      findings.push(finding(f.rule, `${file}:${f.line}`, f.message, { source: "fix", severity: f.severity, file, line: f.line, snippet: f.snippet, fix: f.fix }));
+    }
+  }
+  const summary = `${files.length} changed file(s), ${addedLines} added line(s) scanned, ${findings.length} finding(s)`;
+  return { id, status: failingAt(findings, failOn) ? "fail" : "pass", summary, findings, addedLines };
+}
+
+// --- a11y stage --------------------------------------------------------------
 
 /**
  * A finding from another script: completed to the FINDING shape (fingerprint/id added when missing).
@@ -144,6 +237,7 @@ async function ensureApp(ctx) {
       readyUrl: baseUrl,
       readyPath,
       timeoutMs: settings.app.readyTimeoutMs,
+      ready: settings.app.ready,
     });
     return app;
   })();
@@ -386,16 +480,25 @@ function runPhase({ root, settings, run, base, requested, dryRun, failOn }) {
 // --- orchestration ---------------------------------------------------------------------------
 
 const RUNNERS = {
-  guard: (ctx) => runGuard(ctx.root, ctx.settings, { base: ctx.base, failOn: ctx.failOn }),
+  guard: (ctx) => {
+    const result = runGuard(ctx.root, ctx.settings, { base: ctx.base, failOn: ctx.failOn });
+    if (ctx.base && result.changeset) {
+      const files = [...result.changeset.protected, ...result.changeset.app, ...result.changeset.runtime];
+      result.findings.push(...devexTouched(ctx.root, ctx.base, ctx.settings, ctx.manifest.roles, files));
+      result.status = failingAt(result.findings, ctx.failOn) ? "fail" : "pass";
+    }
+    return result;
+  },
+  fixer: runFixer,
   slop: runSlop,
   openapi: (ctx) => runOpenApi(ctx.root, ctx.settings, { base: ctx.base, failOn: ctx.failOn }),
-  trace: (ctx) => runTrace(ctx.root, { failOn: ctx.failOn }),
+  trace: (ctx) => runTrace(ctx.root, { failOn: ctx.failOn, settings: ctx.settings }),
   a11y: runA11yStage,
   tests: (ctx) => runTests(ctx.root, ctx.settings, { failOn: ctx.failOn, dryRun: ctx.dryRun }),
   bombadil: (ctx) => runBombadil(ctx.root, ctx.settings, ctx.run, { dryRun: ctx.dryRun }),
   phase: (ctx) => runPhase({ ...ctx, requested: ctx.requested?.includes("phase") ?? false }),
 };
-const SOURCE_OF = { guard: "guard", slop: "slop", openapi: "openapi", trace: "trace", a11y: "a11y", tests: "tests", bombadil: "bombadil", phase: "phase" };
+const SOURCE_OF = { guard: "guard", fixer: "fix", slop: "slop", openapi: "openapi", trace: "trace", a11y: "a11y", tests: "tests", bombadil: "bombadil", phase: "phase" };
 const ENVIRONMENT_ERRORS = new Set(["ConfigError", "GitError", "ArtifactError"]);
 
 async function main() {
@@ -441,7 +544,7 @@ async function main() {
   let envError = null;
   let coverage = null;
   let testsResult = null;
-  const ctx = { root, settings, run, base: values.base ?? null, failOn, dryRun, experimentsValue: values.experiments, experiments, rules, requested: only, ensureApp: () => ensureApp(ctx) };
+  const ctx = { root, settings, manifest, run, base: values.base ?? null, failOn, dryRun, experimentsValue: values.experiments, experiments, rules, requested: only, ensureApp: () => ensureApp(ctx) };
   let data;
   let code;
   try {
@@ -499,6 +602,7 @@ async function main() {
     const sources = checks.filter((check) => check.status === "pass" || check.status === "fail").flatMap((check) => (check.id === "exp" ? ["exp"] : [SOURCE_OF[check.id]]));
     // Parity findings also arrive through the a11y stage: "exp" is in scope whenever such a finding was evaluated.
     if (!sources.includes("exp") && findings.some((f) => f.source === "exp")) sources.push("exp");
+    if (!sources.includes("diff") && findings.some((f) => f.source === "diff")) sources.push("diff");
     const frozenPages = manifest.pages.filter((page) => page.frozen === true).map((page) => page.id);
     data = {
       runId: run.runId,

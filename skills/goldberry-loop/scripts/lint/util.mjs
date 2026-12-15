@@ -7,6 +7,8 @@
  *   structure  comments and string contents replaced by spaces   — braces, tags
  *   text       the file as is                                   — snippets
  */
+import fs from "node:fs";
+import path from "node:path";
 
 const QUOTES = new Set(["'", '"', "`"]);
 // In markup, `'` only opens a string after one of these (so "Don't" in JSX text is not a string).
@@ -160,9 +162,10 @@ const unquote = (value) => value.trim().replace(/^(["'`])([\s\S]*)\1$/, "$2");
 /**
  * Declarations of the block text whose property is one of `names` (any casing):
  * [{ name, value, index }]. `value` keeps its text (quotes removed); `index` points at the property.
+ * `multiline: true` lets a value run over several lines (`transition:\n  transform 200ms`).
  */
-export function findDecls(decls, names) {
-  const re = new RegExp(`(^|[\\s;,{])(${cssNames(...names)})\\s*:\\s*(${STRING}|[^;{}\\n]+)`, "gi");
+export function findDecls(decls, names, { multiline = false } = {}) {
+  const re = new RegExp(`(^|[\\s;,{])(${cssNames(...names)})\\s*:\\s*(${STRING}|[^;{}${multiline ? "" : "\\n"}]+)`, "gi");
   const out = [];
   for (const m of decls.matchAll(re)) out.push({ name: m[2].replace(/(?<!^)[A-Z]/g, "-$&").toLowerCase(), value: unquote(m[3]), index: m.index + m[1].length });
   return out;
@@ -203,7 +206,7 @@ export const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"
 // --- colours -------------------------------------------------------------------
 
 const HEX_SOURCE = /(?<![\w&#-])#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F])/;
-const RGB_SOURCE = /\brgba?\(\s*([\d.]+)%?\s*[, ]\s*([\d.]+%?)\s*[, ]\s*([\d.]+%?)\s*(?:[,/]\s*([\d.]+%?))?\s*\)/;
+const RGB_SOURCE = /\brgba?\(\s*([\d.]+%?)\s*[, ]\s*([\d.]+%?)\s*[, ]\s*([\d.]+%?)\s*(?:[,/]\s*([\d.]+%?))?\s*\)/;
 const HSL_SOURCE = /\bhsla?\(\s*([\d.]+)(?:deg|rad|grad|turn)?\s*[, ]\s*([\d.]+)%?\s*[, ]\s*([\d.]+%?)\s*(?:[,/]\s*([\d.]+%?))?\s*\)/;
 
 const pct = (v, max = 255) => {
@@ -226,7 +229,7 @@ export function parseColor(literal) {
   const alpha = m[4] === undefined ? 1 : m[4].endsWith("%") ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
   const fn = text.startsWith("hsl") ? "hsl" : "rgb";
   const max = fn === "hsl" ? [360, 100, 100] : [255, 255, 255];
-  const channels = [1, 2, 3].map((n) => (m[n].endsWith("%") ? Math.round((Number(m[n]) / 100) * max[n - 1]) : Math.round(Number(m[n]))));
+  const channels = [1, 2, 3].map((n) => (m[n].endsWith("%") ? Math.round((Number(m[n].slice(0, -1)) / 100) * max[n - 1]) : Math.round(Number(m[n]))));
   return { key: `${fn}(${channels.join(",")})`, alpha };
 }
 
@@ -286,7 +289,7 @@ export function findTags(structure, code, tagName, lineOf) {
   const out = [];
   const re = new RegExp(`<${tagName}(?=[\\s/>])`, "g");
   for (const m of structure.matchAll(re)) {
-    const start = m.index + tagName.length + 1;
+    const start = m.index + m[0].length;
     const end = tagEnd(structure, start);
     if (end === -1) continue;
     const attrs = code.slice(start, end);
@@ -296,6 +299,41 @@ export function findTags(structure, code, tagName, lineOf) {
 }
 
 export const hasAttr = (attrs, name) => new RegExp(`(^|\\s)${name}\\s*=`).test(attrs);
+
+/** Major version of the project's Tailwind (package.json dependency), or null when it is absent or unreadable. */
+export function tailwindMajor(root) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+    const version = String(pkg.dependencies?.tailwindcss ?? pkg.devDependencies?.tailwindcss ?? "");
+    const major = /(?:\^|~|>=|v)?(\d+)/.exec(version);
+    return major ? Number(major[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `16px`, `1rem`, `-0.06em`, `2em` -> px (rem = 16 px, em = 16 px); null for anything else. */
+export function toPx(value) {
+  const m = /^(-?\d*\.?\d+)(px|rem|em)$/.exec(String(value).trim());
+  if (!m) return null;
+  return Number(m[1]) * (m[2] === "px" ? 1 : 16);
+}
+
+/** `0.3s`, `200ms` -> ms; null for anything else. */
+export function toMs(token) {
+  const m = /^(\d*\.?\d+)(ms|s)$/.exec(String(token).trim());
+  if (!m) return null;
+  return Number(m[1]) * (m[2] === "s" ? 1000 : 1);
+}
+
+/** Time values of a transition/animation value: the first duration of every comma-separated layer. */
+export function layerDurations(value) {
+  return value
+    .split(",")
+    .map((layer) => layer.trim())
+    .filter(Boolean)
+    .map((layer) => layer.split(/\s+/).map(toMs).find((ms) => ms !== null) ?? null);
+}
 
 /** Value of attribute `name` (quotes removed); undefined when absent. */
 export function attrValue(attrs, name) {
@@ -318,3 +356,119 @@ export const containsWords = (words, part) => {
   if (part.length === 0) return false;
   return words.some((_, i) => part.every((word, j) => words[i + j] === word));
 };
+
+// --- gradients and UI text ----------------------------------------------------------------------
+
+/**
+ * Gradient calls of `text`: [{ call, args, index }] with balanced parentheses, so a stop may hold
+ * `rgba(…)`/`hsl(…)`. `fn` is the function-name source (default: every CSS gradient).
+ */
+export function gradientCalls(text, fn = "(?:repeating-)?(?:linear|radial|conic)-gradient") {
+  const out = [];
+  for (const m of text.matchAll(new RegExp(`\\b${fn}\\(`, "g"))) {
+    let depth = 0;
+    let end = -1;
+    for (let i = m.index + m[0].length - 1; i < text.length; i++) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")" && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    if (end !== -1) out.push({ call: text.slice(m.index, end + 1), args: text.slice(m.index + m[0].length, end), index: m.index });
+  }
+  return out;
+}
+
+/** Top-level comma parts of a gradient argument list (Tailwind `_` read as a space). */
+export function splitStops(args) {
+  const stops = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of args.replace(/_/g, " ")) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      stops.push(current.trim());
+      current = "";
+    } else current += ch;
+  }
+  if (current.trim()) stops.push(current.trim());
+  return stops;
+}
+
+/**
+ * Spans of `code` (comments masked, strings intact) that reach the UI: string-literal contents and,
+ * with `jsx`, JSX/HTML text nodes and quoted attribute values (`title="…"`): [[start, end)).
+ * Identifiers, bare attributes and CSS never fall inside a span.
+ */
+/** Contents of the string literals in code[from, to): [[start, end)); the first opens at `from`. */
+function stringSpans(code, from, to, jsx) {
+  const spans = [];
+  let i = from;
+  while (i < to) {
+    const ch = code[i];
+    if (ch !== '"' && ch !== "`" && !(ch === "'" && (!jsx || i === from || BEFORE_STRING.test(code[i - 1]) || code[i - 1] === "\n"))) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < to && code[j] !== ch) {
+      if (code[j] === "\\") j++;
+      else if (ch === "`" && code.startsWith("${", j)) {
+        let depth = 0;
+        for (; j < to; j++) {
+          if (code[j] === "{") depth++;
+          else if (code[j] === "}" && --depth === 0) break;
+        }
+      }
+      j++;
+    }
+    spans.push([i + 1, Math.min(j, to)]);
+    i = j + 1;
+  }
+  return spans;
+}
+
+export function uiTextSpans(code, { jsx = true } = {}) {
+  const spans = [];
+  let textStart = -1;
+  const flushText = (end) => {
+    if (textStart !== -1 && end > textStart) spans.push([textStart, end]);
+    textStart = -1;
+  };
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '"' || ch === "`" || (ch === "'" && (!jsx || i === 0 || BEFORE_STRING.test(code[i - 1]) || code[i - 1] === "\n"))) {
+      flushText(i);
+      const [from, to] = stringSpans(code, i, code.length, jsx)[0];
+      spans.push([from, to]);
+      i = to + 1;
+      continue;
+    }
+    if (jsx && ch === "<" && /[A-Za-z/!]/.test(code[i + 1] ?? "")) {
+      flushText(i);
+      const end = tagEnd(code, i);
+      if (end !== -1) {
+        // inside the tag, quoted attribute values (`title="…"`) and strings in `{…}` expressions (`onClick={() => confirm("…")}`) reach the UI too
+        for (const m of code.slice(i, end + 1).matchAll(/=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+          const value = m[1] ?? m[2];
+          if (value) spans.push([i + m.index + m[0].length - value.length - 1, i + m.index + m[0].length - 1]);
+        }
+        for (const m of code.slice(i, end + 1).matchAll(/\{[^{}]*\}/g)) spans.push(...stringSpans(code, i + m.index + 1, i + m.index + m[0].length - 1, jsx));
+      }
+      i = end + 1;
+      textStart = i;
+      continue;
+    }
+    i++;
+  }
+  return spans;
+}
+
+/** Indexes of the regex matches in `code` that lie inside a UI text span (see uiTextSpans). */
+export function matchesInUiText(code, re, options) {
+  const spans = uiTextSpans(code, options);
+  return [...code.matchAll(re)].filter((m) => spans.some(([from, to]) => m.index >= from && m.index < to));
+}

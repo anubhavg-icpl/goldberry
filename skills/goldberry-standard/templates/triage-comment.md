@@ -6,12 +6,16 @@
 
 **Verdict:** [PASS|FIX|PARKED|ENV-ERROR] - [one sentence: what the human needs to decide or do]
 **Run:** `gold/runs/[run-id]` - base `[base-ref]` - level `[quick|standard|full]` - variant `[control|flag:variant]`
+base `[sha]` · head `[sha]` · [n] commits · [n] files in scope ([excluded] excluded) · surfaces expanded: [shared components and their consumer pages, from the manifest]; not expanded: [n]
+
+<!-- status: introduced | regression (something previously correct got weaker; a11y.removed-signal and diff.* default to regression).
+     An empty diff against the base is "no change to review"; never review the last commit instead. -->
 
 ### Regressions
 
-| Finding | Severity | Page / endpoint | Evidence | Attempt |
-| --- | --- | --- | --- | --- |
-| [diff.page.changed] | [error|warn] | [alerts] | [gold/runs/<id>/pages/...] | [1/2] |
+| id | rule | severity | file / page | status | fix |
+| --- | --- | --- | --- | --- | --- |
+| [id] | [rule] | [error \| warn] | [file or page] | [introduced \| regression] | [fix] |
 
 ### Slop
 

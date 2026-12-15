@@ -3,14 +3,14 @@
  */
 import { findDecls } from "./util.mjs";
 
-const LAYOUT_PROPS = ["width", "height", "top", "left", "margin", "padding"];
+const LAYOUT_PROPS = ["width", "height", "top", "left", "right", "bottom", "inset", "margin", "padding", "gap", "border-width"];
 const isLayout = (prop) => prop === "all" || LAYOUT_PROPS.some((name) => prop === name || prop.startsWith(`${name}-`));
 const splitLayers = (value) => value.split(",").map((layer) => layer.trim()).filter(Boolean);
 
 export const animatedLayout = {
   id: "slop.animated-layout",
   severity: "warn",
-  fix: "animate transform and opacity only; never width, height, top, left, margin or padding",
+  fix: "animate transform and opacity only; never width, height, top, left, right, bottom, inset, margin, padding, gap or border-width",
   scan(ctx) {
     if (ctx.kind !== "css") {
       ctx.eachCodeLine((line, text) => {

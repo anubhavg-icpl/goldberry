@@ -1,0 +1,20 @@
+/* lorem ipsum — comments are never flagged */
+.halo { background: radial-gradient(circle, rgba(139,92,246,.5), transparent 70%); filter: blur(60px); }
+.grid { background-image: linear-gradient(#000 1px, transparent 1px), linear-gradient(90deg, #000 1px, transparent 1px); background-size: 20px 20px; }
+.stripes { background: repeating-linear-gradient(45deg, #000 0 4px, transparent 4px 8px); }
+.menu { animation: marquee 20s linear infinite; }
+.spring { transition: transform 0.3s cubic-bezier(0.68, -0.55, 0.265, 1.55); }
+.toast { transition: opacity 200ms ease-in; }
+.dropdown { transition: transform 400ms; }
+@keyframes pop { from { transform: scale(0); } to { transform: scale(1); } }
+.menu.open { animation: pop 200ms; }
+.card { will-change: all; }
+.btn:hover { transform: scale(1.05); }
+.btn { transition: box-shadow 200ms; }
+.hero { width: 100vw; height: 100vh; }
+.tab { border-left: 4px solid #000; border-radius: 8px; }
+.badge { box-shadow: 4px 4px 0 #000; }
+.prose { text-align: justify; letter-spacing: -0.06em; }
+input { font-size: 14px; }
+body { user-select: none; }
+.grow { transition: right 0.2s, gap 0.2s, border-width 0.2s, inset 0.2s; }

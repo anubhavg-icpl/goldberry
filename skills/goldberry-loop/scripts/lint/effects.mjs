@@ -1,7 +1,7 @@
 /**
  * Effect rules: slop.glassmorphism, slop.glow.
  */
-import { braceBlocks, findDecls, parseColor, shadowLengths, splitLayers } from "./util.mjs";
+import { braceBlocks, findColors, findDecls, gradientCalls, parseColor, shadowLengths, splitLayers, splitStops } from "./util.mjs";
 
 const MAX_ALPHA = 0.3;
 
@@ -66,6 +66,42 @@ export const glow = {
         const glows = d.name === "text-shadow" ? splitLayers(d.value).some((l) => shadowLengths(l)[2] > 0) : glowLayer(d.value);
         if (glows) ctx.emit(ctx.lineOf(block.declStart + d.index), `${d.name} with a glow (${d.value.slice(0, 60)})`);
       }
+    }
+  },
+};
+
+const HALO_NAME = /\b(?:[\w-]*-)?(?:blob|halo|glow|orb)\b/i;
+const BLUR_OR_BLEND = /\b(?:backdrop-)?blur(?:-[\w\[\]]+)?\b|mix-blend-/;
+
+/** True when the radial `call` fades OUT: its LAST stop is `transparent` or an alpha-0 colour (`rgba(…,0) 70%` counts). */
+function fadesOut(call) {
+  const stops = splitStops(call.slice(call.indexOf("(") + 1, -1));
+  const last = stops[stops.length - 1];
+  if (!last) return false;
+  if (/^transparent\b/i.test(last)) return true;
+  const color = findColors(last)[0]?.color;
+  return Boolean(color && color.alpha === 0);
+}
+/** The radial gradients of `text` that fade out, each inside its own gradient call (a `transparent` stop of a neighbouring layer does not count). */
+const fadingRadials = (text) => gradientCalls(text, "radial-gradient").filter((g) => fadesOut(g.call));
+
+/** A radial colour fade used as a blurred glow behind content (mechanism from pbakaus/impeccable, Apache-2.0): a sibling of slop.glow. */
+// warn: QA's probes still print a false alarm on benign real code (an `hsl(… / 0)` fade beside a blur), so it cannot veto
+export const radialHalo = {
+  id: "slop.radial-halo",
+  severity: "warn",
+  fix: "remove the halo; use a flat surface token and the elevation token for depth",
+  scan(ctx) {
+    if (ctx.kind !== "css") {
+      ctx.eachCodeLine((line, text) => {
+        if (fadingRadials(text).length > 0 && (BLUR_OR_BLEND.test(text) || HALO_NAME.test(text))) ctx.emit(line, "radial halo (a radial colour fade as a blurred background)");
+      });
+    }
+    for (const block of ctx.blocks()) {
+      const background = findDecls(block.decls, ["background", "background-image"]).find((d) => fadingRadials(d.value).length > 0);
+      if (!background) continue;
+      const blurred = findDecls(block.decls, ["filter", "backdrop-filter"]).some((d) => /\bblur\(/.test(d.value)) || findDecls(block.decls, ["mix-blend-mode"]).length > 0;
+      if (blurred || HALO_NAME.test(block.selector)) ctx.emit(ctx.lineOf(block.declStart + background.index), "radial halo (a radial colour fade as a blurred background)");
     }
   },
 };

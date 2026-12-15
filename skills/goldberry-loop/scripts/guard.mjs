@@ -3,8 +3,12 @@
  *
  *   guard.gold-and-app-mixed (error)  the changeset touches both a protected path and a non-protected one
  *   guard.test-weakened   (error)  `.only(`, `.skip(`, `.fixme(`, `test.skip(` in gold/tests/** or gold/unit/**
+ *   diff.devex-config-touched (warn)  the change set touches what a developer runs or configures
+ *   diff.devex-config-touched (warn)  the change set touches what a developer runs or configures
  *
  *   runGuard(root, settings, { base, failOn }) -> the `guard` check result
+ *   devexTouched(root, base, settings, roles, files) -> [] or the diff.devex-config-touched finding
+ *   devexTouched(root, base, settings, roles, files) -> the diff.devex-config-touched finding (0 or 1)
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -85,3 +89,46 @@ export function runGuard(root, settings, { base = null, failOn = "error" } = {})
         (parts.runtime.length > 0 ? `, ${parts.runtime.length} goldberry runtime file(s) ignored` : "");
   return { id, status: failingAt(findings, failOn) ? "fail" : "pass", summary, findings, changeset: { total: files.length, protected: parts.protected, app: parts.app, runtime: parts.runtime } };
 }
+
+const DEVEX_FILE = /^(?:\.env\.example|docker-compose[^/]*\.ya?ml|Procfile|Makefile)$/;
+const LOCK_FILE = /^(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|Cargo\.lock|Gemfile\.lock|Pipfile\.lock|composer\.lock)$/;
+const stable = (value) => (value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])) : value);
+const scriptsAt = (text) => {
+  try {
+    return JSON.stringify(stable(JSON.parse(text)?.scripts));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * diff.devex-config-touched (warn; mechanism from cursor/plugins thermos, MIT): the change set touches what a
+ * developer runs or configures — package.json scripts, .env.example, docker-compose, Procfile, Makefile, a lock
+ * file together with a script change, or a file gold/manifest.json names (app.startCommand, roles[].storageState).
+ */
+export function devexTouched(root, base, settings, roles, files) {
+  const touched = [];
+  const scriptsBefore = scriptsAt(git.fileAtRef(root, base, "package.json") ?? "null");
+  const scriptsAfter = scriptsAt(fs.existsSync(path.join(root, "package.json")) ? fs.readFileSync(path.join(root, "package.json"), "utf8") : "null");
+  const scriptsChanged = scriptsBefore !== null && scriptsAfter !== null && scriptsBefore !== scriptsAfter;
+  for (const file of files) {
+    if (DEVEX_FILE.test(file)) touched.push(file);
+    else if (file === "package.json" && scriptsChanged) touched.push("package.json (scripts)");
+    else if (LOCK_FILE.test(file) && scriptsChanged) touched.push(`${file} (with a package.json script change)`);
+  }
+  const named = [settings.app?.startCommand, ...roles.map((role) => role.storageState)]
+    .filter((value) => typeof value === "string")
+    .flatMap((value) => value.split(/\s+/))
+    .filter((token) => /^(?:[\w@./-]+\/)?[\w.-]+\.[cm]?[jt]s$|^(?:[\w./-]+\/)?[\w.-]+\.(?:py|sh|rb|js|json)$/.test(token));
+  for (const file of files) if (named.includes(file)) touched.push(`${file} (named in gold/manifest.json)`);
+  if (touched.length === 0) return [];
+  return [
+    finding("diff.devex-config-touched", "changeset:devex", `developer surface changed (${touched.join(", ")}): say in the MR description what a developer must do differently`, {
+      source: "diff",
+      severity: "warn",
+      fix: "say in the MR description what a developer must do differently (a new env var, a renamed script, a new port) and update the run steps",
+    }),
+  ];
+}
+
+// --- a11y stage ------------------------------------------------------------------------------

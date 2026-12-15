@@ -21,18 +21,18 @@ import { spawnSync } from "node:child_process";
 
 export const EXIT = { OK: 0, FAIL: 1, USAGE: 2, PARKED: 3 };
 
-export const CHECK_IDS = ["slop", "openapi", "trace", "guard", "a11y", "tests", "bombadil", "phase"];
-/** Execution order of the checks (guard first: a mixed changeset invalidates the run). */
-export const CHECK_ORDER = ["guard", "slop", "openapi", "trace", "a11y", "tests", "bombadil", "phase"];
 export const LEVELS = {
-  quick: ["slop", "openapi", "trace", "guard"],
-  standard: ["slop", "openapi", "trace", "guard", "a11y", "tests"],
-  full: ["slop", "openapi", "trace", "guard", "a11y", "tests", "bombadil"],
+  quick: ["slop", "openapi", "trace", "guard", "fixer"],
+  standard: ["slop", "openapi", "trace", "guard", "fixer", "a11y", "tests"],
+  full: ["slop", "openapi", "trace", "guard", "fixer", "a11y", "tests", "bombadil"],
 };
 /** Every finding source a check can produce. */
-export const SOURCES = ["slop", "a11y", "openapi", "trace", "guard", "tests", "bombadil", "phase", "exp"];
+export const SOURCES = ["slop", "a11y", "openapi", "trace", "guard", "fix", "tests", "bombadil", "phase", "exp"];
 /** Report order of the sources: the order a fixer works through the findings. */
-export const SOURCE_ORDER = ["guard", "openapi", "trace", "a11y", "slop", "tests", "bombadil", "phase", "diff", "exp", "eye"];
+export const SOURCE_ORDER = ["guard", "fix", "openapi", "trace", "a11y", "slop", "tests", "bombadil", "phase", "diff", "exp", "eye"];
+export const CHECK_IDS = ["slop", "openapi", "trace", "guard", "fixer", "a11y", "tests", "bombadil", "phase"];
+/** Execution order of the checks (guard first: a mixed changeset invalidates the run; fixer reads the same changeset). */
+export const CHECK_ORDER = ["guard", "fixer", "slop", "openapi", "trace", "a11y", "tests", "bombadil", "phase"];
 /** Sources that only flag for a human reviewer (P1): their findings never fail a run, never count as attempts and never deduct. */
 export const REVIEW_ONLY_SOURCES = ["eye"];
 export const isReviewOnly = (f) => REVIEW_ONLY_SOURCES.includes(f?.source ?? "") || String(f?.rule ?? "").startsWith("eye.");
@@ -47,6 +47,7 @@ export const DEFAULT_SETTINGS = {
     readyPath: "/",
     readyTimeoutMs: 60000,
     settleMs: 500,
+    ready: { text: null, selector: null },
   },
   ports: { candidate: 5173, baseline: 3100 },
   baseline: { ref: "main", worktreeDir: "gold/worktrees" },
@@ -62,6 +63,7 @@ export const DEFAULT_SETTINGS = {
     ignore: { apiFields: ["**.createdAt", "**.updatedAt", "**.requestId", "**.traceId"], pagePaths: [] },
     pixelThreshold: 0.1,
     minRegionArea: 16,
+    breakpoints: [],
   },
   perf: { lcp: 2500, cls: 0.1, ttfb: 800, fcp: 1800, regressionRatio: 1.25 },
   vision: {
@@ -519,6 +521,8 @@ function deepMerge(base, extra, trail, warnings, file) {
 const NULLABLE_STRINGS = new Set([
   ".app.startCommand",
   ".app.installCommand",
+  ".app.ready.text",
+  ".app.ready.selector",
   ".capture.themeAttribute",
   ".vision.primary.command",
   ".openapi.candidate",
@@ -534,6 +538,7 @@ function validateSettings(settings, file) {
     if (def === null || (value === null && NULLABLE_STRINGS.has(where))) return; // free slot
     if (Array.isArray(def)) {
       if (!Array.isArray(value)) throw bad(where, "an array", value);
+      if (def[0] === undefined) return; // an empty default is a free-form list (capture.breakpoints is checked below)
       const sample = def[0];
       if (sample === undefined) {
         value.forEach((v, n) => {
@@ -581,11 +586,34 @@ function validateSettings(settings, file) {
   if (s.bombadil.enabled !== true && s.bombadil.enabled !== false) throw bad("bombadil.enabled", "true or false", s.bombadil.enabled);
   if (!/^\d+\s*(?:s|m|h|d)$/.test(s.bombadil.timeLimit)) throw bad("bombadil.timeLimit", 'a duration like "5m"', s.bombadil.timeLimit);
   if (typeof s.bombadil.spec !== "string" || !s.bombadil.spec) throw bad("bombadil.spec", "a file name", s.bombadil.spec);
-  for (const [rule, level] of Object.entries(s.slop.rules)) {
-    if (!["off", "warn", "error"].includes(level)) {
-      throw bad(`slop.rules.${rule}`, '"off", "warn" or "error"', level);
-    }
+  if (!s.capture.breakpoints.every((n) => Number.isInteger(n) && n > 0)) throw bad("capture.breakpoints", "an array of positive integers", s.capture.breakpoints);
+  for (const key of ["text", "selector"]) {
+    const value = s.app.ready[key];
+    if (value !== null && typeof value !== "string") throw bad(`app.ready.${key}`, "a string or null", value);
   }
+  for (const [rule, value] of Object.entries(s.slop.rules)) parseRuleOverride(rule, value, file);
+}
+
+/**
+ * A `settings.slop.rules` entry in its object form, from either form:
+ *   "slop.glow": "off"                                      (no reason recorded)
+ *   "slop.glow": { "severity": "off", "reason": "<why>", "by": "<name>", "review": "2027-06" }
+ * -> { severity, reason, by, review } (strings or null). ConfigError when the value fits neither.
+ */
+export function parseRuleOverride(rule, value, file = "gold/manifest.json") {
+  const badValue = (expectation) => new ConfigError(`manifest settings.slop.rules.${rule} must be ${expectation} (got ${show(value)}) in ${file}`);
+  if (typeof value === "string") {
+    if (!["off", "warn", "error"].includes(value)) throw badValue('"off", "warn" or "error"');
+    return { severity: value, reason: null, by: null, review: null };
+  }
+  if (!isPlainObject(value)) throw badValue('"off", "warn", "error" or an object { severity, reason, by, review }');
+  for (const key of Object.keys(value)) if (!["severity", "reason", "by", "review"].includes(key)) log.warn(`unknown setting "slop.rules.${rule}.${key}" in ${file}`);
+  if (!["off", "warn", "error"].includes(value.severity)) throw badValue('an object whose severity is "off", "warn" or "error"');
+  if (value.reason !== undefined && (typeof value.reason !== "string" || !value.reason.trim())) throw badValue("an object whose reason is a non-empty string");
+  for (const key of ["by", "review"]) {
+    if (value[key] !== undefined && typeof value[key] !== "string") throw badValue(`an object whose ${key} is a string`);
+  }
+  return { severity: value.severity, reason: value.reason ?? null, by: value.by ?? null, review: value.review ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -887,6 +915,7 @@ const PIXEL_CHANGE_RULES = new Set([
  *   new slop errors 1 each (max 6)           a11y serious/critical 1 each (max 6)
  *   openapi breaking 2 each (max 8)          tests failing 4 (once)
  *   guard 6 (once)                           frozen-page pixel change or diff.page.broken 1 each (max 6)
+ *   fix.* errors 1 each (max 4)
  *   exp.parity-failed 1 each (max 4)         new critical phase findings 1 each (max 4)
  *   parked findings 2 each (max 6)
  * Options override the derived booleans / frozen pages: { testsFailed, guardFailed, frozenPages }.
@@ -909,6 +938,7 @@ export function karatBreakdown(findings = [], opts = {}) {
     { item: "openapi breaking", each: 2, cap: 8, n: count((f) => rule(f).startsWith("openapi.") && f.severity === "error") },
     { item: "tests failing", each: 4, cap: 4, n: testsFailed ? 1 : 0 },
     { item: "guard", each: 6, cap: 6, n: guardFailed ? 1 : 0 },
+    { item: "fixer shortcuts", each: 1, cap: 4, n: count((f) => rule(f).startsWith("fix.") && f.severity === "error") },
     {
       item: "frozen-page pixel change / broken page",
       each: 1,

@@ -49,6 +49,8 @@ const SPEC = {
   examples: ["--run 20260101-120000-ab12", "--format md --out gold/comment.md", "--format json", "--dry-run"],
 };
 
+import { ruleOverrides } from "./lint/index.mjs";
+
 const ARTIFACTS = [
   { id: "check", file: "check.json", label: "check (deterministic checks)" },
   { id: "a11y", file: "a11y-result.json", label: "a11y stage (axe through agent-browser)" },
@@ -257,6 +259,11 @@ function renderReport(r) {
   out.push("## Summary", "");
   out.push(table(["source", "status", "summary"], r.sources.map((s) => [s.label, s.status, s.status === NOT_RUN ? "not run in this run dir" : `${s.summary}${s.reason ? ` — ${s.reason}` : ""}`])), "");
 
+  out.push(`## Rules off (${(r.rulesOff ?? []).length})`, "", "A human decision recorded in settings.slop.rules; a rule without a reason is reported by trace.override-without-reason.", "");
+  if ((r.rulesOff ?? []).length === 0) out.push("None.");
+  for (const o of r.rulesOff ?? []) out.push(`- Rules off: ${o.rule} — ${o.reason ?? "no reason given"}`);
+  out.push("");
+
   out.push(`## Deterministic findings (${r.deterministic.length})`, "");
   if (r.deterministic.length === 0) out.push("None. PASS means \"no deterministic finding\", not \"approved\".");
   for (const severity of ["error", "warn", "info"]) {
@@ -384,6 +391,10 @@ async function main() {
   const perfRows_ = perfRows(perfEntries(diff), { ...manifest.settings.perf });
   const perfFindings = perfFindingsOf(perfRows_, diffFindings.filter(isPerfRule));
   const frozenPages = manifest.pages.filter((page) => page.frozen === true).map((page) => page.id);
+  // every slop.rules override that turns a rule off or lowers it, with the reason a human recorded (null = bare string)
+  const rulesOff = ruleOverrides(manifest.settings)
+    .filter((o) => o.lowered)
+    .map(({ rule, severity, reason, by, review }) => ({ rule, severity, reason, by, review }));
   const breakdown = karatBreakdown([...checkFindings, ...diffFindings], { frozenPages });
   const parked = deterministic.filter((f) => f.status === "parked");
   const sources = ARTIFACTS.map((a) => ({ id: a.id, label: a.label, file: a.file, ...sourceStatus(a.id, artifacts[a.id]) }));
@@ -424,6 +435,7 @@ async function main() {
     deductions: breakdown.deductions.filter((d) => d.points > 0),
     verdict,
     exitCode,
+    rulesOff,
     sources,
     eye: eyeCounts,
     findings: { deterministic, needsReview: reviewItems(diff, reviewOnly, perfFindings) },

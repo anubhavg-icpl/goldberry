@@ -1,0 +1,20 @@
+/* lorem ipsum — comments are never flagged */
+.fade { background: radial-gradient(circle at top, #fff, #eee); }
+.table { background-image: linear-gradient(to right, var(--fg), var(--accent)); }
+.spin { animation: spin 1s linear infinite; }
+.spring { transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1); }
+.toast { transition: opacity 200ms ease-out; }
+.dropdown { transition: transform 250ms; }
+.drawer { transition: transform 450ms ease-out; }
+@keyframes pop { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.menu { transition: transform 200ms; }
+.card { will-change: transform; }
+@media (hover: hover) and (pointer: fine) { .btn:hover { transform: scale(1.05); } }
+.btn { transition: transform 200ms; }
+.hero { width: 100%; height: 100dvh; }
+.tab { border-left: 2px solid #000; border-radius: 8px; }
+.badge { box-shadow: 0 1px 2px #000; }
+.prose { text-align: start; letter-spacing: -0.025em; }
+input { font-size: 16px; }
+.control { user-select: none; }
+.grow { transition: opacity 0.2s; }

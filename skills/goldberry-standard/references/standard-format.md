@@ -27,9 +27,13 @@ intuitive, responsive, production-ready, enterprise-grade, and never machine-mad
 ## Security
 - SEC-001 …
   - Compiled: gold/properties.ts#tenantIsolation and gold/tests/tenants.spec.ts#AX-011
+  - Assumes: the viewer role exists in every tenant - checked by gold/tests/roles.spec.ts#AX-010
+
+## Decisions
+- DES-004 (2026-10-02): focus ring is the `ring-focus` token, 2 px; rejected: the brand's 3 px outline, which breaks the dense-table layout.
 ```
 
-Exactly these four `##` sections, in this order. Each section is a bullet list; nothing else is needed.
+Four rule sections, in this order, each a bullet list, then an optional `## Decisions`: a bullet list with one line per hard-to-reverse decision (`decision-protocol.md` says when a decision earns a line). `trace` reads the four rule sections only.
 
 ## ID scheme
 
@@ -51,7 +55,9 @@ Line 2 (indented one level), exactly one of:
 - `- Compiled: gold/properties.ts#<exportedName>` (one or more, comma separated, or `and`)
 - `- Compiled: gold/tests/<file>.spec.ts#AX-###` (the test whose title contains that AX id)
 - `- Manual: <why a machine cannot check it>` (for example "Manual: requires judging whether the empty state wording is understandable")
-- `- needs-decision: <question>` while the rule is ambiguous; a rule in this state blocks generation (P5).
+- `- needs-decision: <question> (ask: <role>; recommended: <answer>; why it matters: <one line>)` while the rule is ambiguous; a rule in this state blocks generation (P5). `ask:` names the decider: the requester, or a role not in the room.
+
+Line 3 (optional, indented one level): `- Assumes: <statement> - checked by <AX-001 | property#name | Manual: <why>>`. It ties an assumption the rule rests on to the check that would expose it. An `Assumes:` line without `checked by` is `trace.assumption-unchecked` (warn).
 
 A rule with no second line is flagged `trace.standard-uncompiled`. A rule whose `Compiled:` line names an export or AX id that does not exist fails the same check.
 

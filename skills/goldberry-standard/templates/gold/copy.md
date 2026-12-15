@@ -19,6 +19,18 @@ Voice: plain, specific, calm. Say what happened, why, and what to do next. Never
 11. 404 copy offers one clear way back.
 12. Success toasts say what changed, in the past tense, without exclamation marks.
 13. No emoji, no exclamation marks, no ALL CAPS outside table headers.
+14. A confirmation's title is the action plus the object: "Delete policy 'Block admin login'", never "Are you sure?" or "Confirm?" (`slop.are-you-sure`, `slop.vague-label`).
+15. Buttons are verb plus object: "Save changes", "Delete policy", "Cancel". Never "Yes", "No" or "OK".
+16. Every empty state is one of five kinds, and says which it is: first use (what belongs here, how to add the first item), no results (nothing exists for this query), filters (something exists, the filters hide it, offer "Clear filters"), permissions (what role is needed), failure (what failed, retry).
+
+## Empty states
+| Kind | Example |
+| --- | --- |
+| First use | No alerts yet. Alerts appear here when a policy matches an endpoint. |
+| No results | No alert matches "cpu-prod-9". Check the spelling. |
+| Filters | No alerts match these filters. Clear the filters to see all alerts. |
+| Permissions | The viewer role can't see policies. Ask a workspace admin for the admin role. |
+| Failure | We couldn't load alerts. Check your connection and try again. |
 
 ## Bad to good
 

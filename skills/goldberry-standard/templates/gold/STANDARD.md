@@ -95,3 +95,7 @@ Pillars: intuitive, responsive, production-ready, enterprise-grade.
   - Compiled: gold/tests/tenant-isolation.spec.ts#AX-005
 - SEC-004: After sign-out no personal data of the user remains in the DOM or local storage (enterprise-grade).
   - Compiled: gold/tests/acceptance.spec.ts#AX-027
+
+## Decisions
+<!-- only decisions that are hard to reverse, surprising without context and the result of a real trade-off; one line each -->
+- DES-002 (<YYYY-MM-DD>): [decision]; rejected: [the alternative].

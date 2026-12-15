@@ -42,11 +42,14 @@ import {
   writeArtifact,
   closeRun,
 } from "../scripts/common.mjs";
-import { RULE_IDS, activeRules, lintFile, lintText, markBaseline } from "../scripts/lint/index.mjs";
+import { RULE_IDS, activeRules, lintFile, lintText, markBaseline, ruleOverrides } from "../scripts/lint/index.mjs";
+import { isTestFile, scanFixer } from "../scripts/lint/fixer.mjs";
+import { changedLines } from "../scripts/lint/changed-lines.mjs";
+import { removedSignals } from "../scripts/lint/removed.mjs";
 import { loadTokens } from "../scripts/lint/colors.mjs";
 import { diffSpecs, discoverSpec, loadSpec, normalizeSpec, runOpenApi, schemaFields } from "../scripts/openapi-diff.mjs";
-import { parseAcceptance, parseComponents, parseStandard, runTrace, unitTestFiles, unitTestFor } from "../scripts/trace.mjs";
-import { classifyChangeset, runGuard, weakenedLines } from "../scripts/guard.mjs";
+import { dependencyCycle, parseAcceptance, parseComponents, parseStandard, runTrace, unitTestFiles, unitTestFor } from "../scripts/trace.mjs";
+import { classifyChangeset, devexTouched, runGuard, weakenedLines } from "../scripts/guard.mjs";
 import { missingConfig, runTestExperiments, runTests } from "../scripts/tests-runner.mjs";
 import { httpStatus } from "../scripts/serve.mjs";
 import { BOMBADIL_DEFAULT_ARGS, BOMBADIL_PLATFORMS, runBombadil } from "../scripts/bombadil.mjs";
@@ -596,10 +599,43 @@ const SEVERITY = {
   "a11y.placeholder-as-label": "warn",
   "slop.animated-layout": "warn",
   "slop.parse-error": "warn",
+  "slop.ai-palette": "error",
+  "slop.marquee": "error",
+  "slop.radial-halo": "warn",
+  "slop.vague-label": "warn",
+  "slop.are-you-sure": "error",
+  "a11y.click-on-div": "error",
+  "a11y.role-without-keyboard": "error",
+  "a11y.viewport-zoom-disabled": "error",
+  "a11y.user-select-none-body": "error",
+  "a11y.input-font-under-16": "warn",
+  "slop.bounce-easing": "warn",
+  "slop.grid-background": "warn",
+  "slop.repeating-gradient": "warn",
+  "slop.buzzword": "warn",
+  "slop.pulsing-dot": "warn",
+  "slop.oversized-heading": "warn",
+  "slop.crushed-tracking": "warn",
+  "slop.side-tab": "warn",
+  "slop.aphoristic-cadence": "warn",
+  "slop.hard-offset-shadow": "warn",
+  "slop.justified-text": "warn",
+  "slop.ungated-hover": "warn",
+  "slop.keyframe-toggle": "warn",
+  "slop.will-change-all": "warn",
+  "slop.icon-hardcoded-color": "warn",
+  "slop.ease-in": "warn",
+  "slop.slow-ui-animation": "warn",
+  "slop.scale-zero": "warn",
+  "slop.animated-shadow": "warn",
+  "slop.width-100vw": "warn",
+  "slop.fixed-viewport-height": "warn",
+  "slop.img-no-dimensions": "warn",
+  "slop.manual-plural": "warn",
 };
 const POSITIVE = {
   "positive.tsx": {
-    6: ["slop.default-gradient", "slop.glassmorphism"],
+    6: ["slop.default-gradient", "slop.glassmorphism", "slop.ai-palette"],
     7: ["slop.default-gradient", "slop.generic-heading", "slop.gradient-text"],
     8: ["slop.generic-heading", "slop.heading-skip"],
     9: ["slop.generic-heading", "slop.gradient-text"],
@@ -607,7 +643,8 @@ const POSITIVE = {
     11: ["slop.lorem-ipsum"],
     12: ["slop.vague-error"],
     13: ["slop.emoji-in-ui"],
-    14: ["a11y.img-alt"],
+    14: ["a11y.img-alt", "slop.img-no-dimensions"],
+    15: ["slop.img-no-dimensions"],
     16: ["a11y.icon-button-name"],
     19: ["a11y.positive-tabindex"],
     20: ["a11y.placeholder-as-label"],
@@ -616,7 +653,7 @@ const POSITIVE = {
     26: ["slop.animated-layout"],
     27: ["slop.glow"],
     28: ["slop.gradient-text"],
-    29: ["slop.default-gradient"],
+    29: ["slop.default-gradient", "slop.ai-palette"],
   },
   "positive.css": {
     3: ["slop.default-gradient"],
@@ -629,13 +666,66 @@ const POSITIVE = {
     16: ["slop.animated-layout"],
     18: ["a11y.outline-none"],
   },
+  "adopted-positive.tsx": {
+    4: ["a11y.user-select-none-body"],
+    7: ["slop.fixed-viewport-height", "slop.width-100vw"],
+    8: ["slop.buzzword", "slop.oversized-heading"],
+    9: ["slop.buzzword"],
+    10: ["slop.aphoristic-cadence"],
+    11: ["slop.vague-label"],
+    12: ["slop.vague-label"],
+    13: ["slop.are-you-sure"],
+    14: ["slop.manual-plural"],
+    15: ["a11y.click-on-div"],
+    16: ["a11y.role-without-keyboard"],
+    17: ["slop.pulsing-dot"],
+    18: ["slop.side-tab"],
+    19: ["slop.hard-offset-shadow"],
+    20: ["slop.crushed-tracking", "slop.justified-text"],
+    21: ["slop.img-no-dimensions"],
+    22: ["a11y.input-font-under-16"],
+    23: ["a11y.viewport-zoom-disabled"],
+    24: ["slop.icon-hardcoded-color"],
+    25: ["slop.animated-shadow", "slop.bounce-easing", "slop.ease-in", "slop.keyframe-toggle", "slop.slow-ui-animation", "slop.ungated-hover", "slop.will-change-all"],
+    26: ["slop.scale-zero"],
+    27: ["slop.marquee"],
+    28: ["slop.ai-palette"],
+    29: ["slop.radial-halo"],
+    30: ["slop.grid-background"],
+    31: ["slop.repeating-gradient"],
+    32: ["slop.ai-palette"],
+  },
+  "adopted-positive.css": {
+    2: ["slop.ai-palette", "slop.default-gradient", "slop.radial-halo"],
+    3: ["slop.grid-background"],
+    4: ["slop.repeating-gradient"],
+    5: ["slop.marquee"],
+    6: ["slop.bounce-easing"],
+    7: ["slop.ease-in"],
+    8: ["slop.slow-ui-animation"],
+    9: ["slop.scale-zero"],
+    10: ["slop.keyframe-toggle"],
+    11: ["slop.will-change-all"],
+    12: ["slop.ungated-hover"],
+    13: ["slop.animated-shadow"],
+    14: ["slop.fixed-viewport-height", "slop.width-100vw"],
+    15: ["slop.side-tab"],
+    16: ["slop.hard-offset-shadow"],
+    17: ["slop.crushed-tracking", "slop.justified-text"],
+    18: ["a11y.input-font-under-16"],
+    19: ["a11y.user-select-none-body"],
+    20: ["slop.animated-layout"],
+  },
 };
+/** Decided on the change set, not on one file: exercised by their own tests below. */
+const CHANGE_SET_RULES = ["slop.raw-color", "slop.parse-error", "a11y.reduced-motion-absent", "a11y.removed-signal"];
 
 await test("lint: every rule fires on the positive fixtures with file, line, severity, snippet and fix — and nothing else fires", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);
   assert.equal(rules.length, RULE_IDS.length - 1, "raw-color is off without a tokens file");
-  const found = Object.keys(POSITIVE).flatMap((file) => lintText(read(`lint/${file}`), file, settings, rules));
+  const env = { tailwindMajor: 3 };
+  const found = Object.keys(POSITIVE).flatMap((file) => lintText(read(`lint/${file}`), file, settings, rules, null, env));
   const expected = Object.entries(POSITIVE).flatMap(([file, lines]) => Object.entries(lines).flatMap(([line, ruleIds]) => ruleIds.map((rule) => `${file}:${line}:${rule}`)));
   const actual = found.map((f) => `${f.file}:${f.line}:${f.rule}`);
   assert.deepEqual([...actual].sort(), [...expected].sort());
@@ -645,13 +735,20 @@ await test("lint: every rule fires on the positive fixtures with file, line, sev
     assert.ok(f.snippet.length > 0, `${f.rule} needs a snippet`);
     assert.ok(f.message.length > 0);
   }
-  assert.deepEqual([...new Set(found.map((f) => f.rule))].sort(), RULE_IDS.filter((id) => id !== "slop.raw-color" && id !== "slop.parse-error").sort());
+  assert.deepEqual([...new Set(found.map((f) => f.rule))].sort(), RULE_IDS.filter((id) => !CHANGE_SET_RULES.includes(id)).sort());
 });
 
 await test("lint: the negative fixtures produce no finding; parse-error for non-UTF-8; test and story files are not linted", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);
-  for (const file of ["negative.tsx", "negative.css"]) assert.deepEqual(lintText(read(`lint/${file}`), file, settings, rules), [], file);
+  for (const file of ["negative.tsx", "negative.css", "adopted-negative.tsx", "adopted-negative.css"]) {
+    assert.deepEqual(lintText(read(`lint/${file}`), file, settings, rules, null, { tailwindMajor: 3 }), [], file);
+  }
+  // Tailwind 4 gates `hover:` itself: the same utilities are not flagged there (plain CSS :hover still is, see adopted-positive.css)
+  const tw4 = lintText(read("lint/adopted-positive.tsx"), "adopted-positive.tsx", settings, rules, null, { tailwindMajor: 4 });
+  assert.ok(!tw4.some((f) => f.rule === "slop.ungated-hover" && f.message.includes("Tailwind")));
+  const tw3 = lintText(read("lint/adopted-positive.tsx"), "adopted-positive.tsx", settings, rules, null, { tailwindMajor: 3 });
+  assert.ok(tw3.some((f) => f.rule === "slop.ungated-hover" && f.message.includes("Tailwind 3")));
   const root = tmpDir();
   write(root, "broken.css", Buffer.from([0x2e, 0x61, 0x20, 0x7b, 0xff, 0xfe, 0x7d]));
   write(root, "empty.css", "");
@@ -663,6 +760,107 @@ await test("lint: the negative fixtures produce no finding; parse-error for non-
   assert.deepEqual(lintFile(root, "src/a.test.tsx", settings, rules), { findings: [], linted: false });
   write(root, "src/a.stories.tsx", read("lint/positive.tsx"));
   assert.equal(lintFile(root, "src/a.stories.tsx", settings, rules).linted, false);
+});
+
+await test("lint: QA samples — benign real code fires no error rule (and none of the noisy warn rules); the pinned positives fire on their line", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const run = (file, text, rule) => lintText(text, file, settings, rules, null, { tailwindMajor: 3 }).filter((f) => f.rule === rule);
+  const clean = [
+    // slop.ai-palette
+    ["slop.ai-palette", "Badge.tsx", `<p className="bg-emerald-500 text-sky-700">Paid</p>`],
+    ["slop.ai-palette", "Hero.tsx", `<section className="bg-gradient-to-br from-violet-200 to-fuchsia-100">Spring</section>`],
+    ["slop.ai-palette", "Chip.tsx", `<span className="bg-indigo-950/10 border border-indigo-950/20">Info</span>`],
+    ["slop.ai-palette", "A.tsx", `// TODO replace text-purple-600 once tokens land\nexport const A = () => <p className="text-fg">ok</p>;`],
+    ["slop.ai-palette", "tokens.css", `:root {\n  --brand-violet: #7c3aed;\n}\n`],
+    ["slop.ai-palette", "Card.tsx", `<div className="border border-purple-300 rounded-lg">x</div>`],
+    // slop.marquee: the name token is exactly marquee / scroll / scroll-<side>
+    ["slop.marquee", "L.tsx", `<div className="animate-spin h-4 w-4" aria-hidden="true" />`],
+    ["slop.marquee", "m.css", `.reveal { animation: scroll-reveal 600ms ease-out both; }\n@keyframes scroll-reveal { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }\n`],
+    ["slop.marquee", "e.css", `.x { animation: var(--reveal-on-scroll) 300ms ease-out; }\n`],
+    // slop.radial-halo: only a radial whose LAST stop fades out, inside one gradient call
+    ["slop.radial-halo", "b.css", `.vignette { background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,.6) 100%); }\n`],
+    ["slop.radial-halo", "c.css", `.glass { background: linear-gradient(180deg, rgba(255,255,255,.7), transparent); backdrop-filter: blur(8px); }\n`],
+    ["slop.radial-halo", "d.css", `.img { mask-image: radial-gradient(circle, #000 40%, transparent 70%); filter: blur(2px); }\n`],
+    ["slop.radial-halo", "i.css", `.spotlight { background: radial-gradient(transparent 30%, rgba(0,0,0,.5)); backdrop-filter: blur(4px); }\n`],
+    ["slop.radial-halo", "g.css", `.panel { background: radial-gradient(circle at top, #fff, #eee), linear-gradient(transparent, #000); backdrop-filter: blur(8px); }\n`],
+    // slop.vague-label
+    ["slop.vague-label", "B.tsx", `<p>The report is ready. <a href="/reports">Open the Q3 report</a> for details.</p>`],
+    ["slop.vague-label", "C.tsx", `<button type="button">{labels.save}</button>`],
+    ["slop.vague-label", "E.tsx", `<a href="/billing"><span className="sr-only">About billing, </span>Learn more</a>`],
+    ["slop.vague-label", "j.tsx", `<a href="/docs">Learn more<span className="sr-only"> about billing</span></a>`],
+    ["slop.vague-label", "I.tsx", `<a\n  href="/docs"\n  className="link"\n>\n  <ArrowIcon />\n  Documentation\n</a>\n`],
+    // slop.are-you-sure: a sentence that merely contains the words is copy
+    ["slop.are-you-sure", "C.tsx", `const copy = "Before you continue: are you sure the totals match? Check the export.";\n`],
+    ["slop.are-you-sure", "D.tsx", `/**\n * "Are you sure?" dialogs are replaced by specific copy.\n */\nexport const X = 1;\n`],
+    ["slop.are-you-sure", "E.ts", `const LEGACY = /^Are you sure\\?$/;\n`],
+    // a11y.click-on-div
+    ["a11y.click-on-div", "I.tsx", `<div className="fixed inset-0 bg-black/40" onClick={onClose} aria-hidden="true" />`],
+    ["a11y.click-on-div", "J.tsx", `<div onClick={(e) => e.stopPropagation()}>\n  <Menu />\n</div>\n`],
+    ["a11y.click-on-div", "K.tsx", `export const Cell = (p) => <div {...p} onClick={p.onClick}>x</div>;\n`],
+    ["a11y.click-on-div", "L.tsx", `<div tabIndex={0} onClick={open} onKeyUp={onKey}>Open</div>`],
+    // a11y.role-without-keyboard: native elements, spreads, a tablist that handles the keys
+    ["a11y.role-without-keyboard", "F.tsx", `<button role="tab" aria-selected={active} onClick={onSelect}>General</button>`],
+    ["a11y.role-without-keyboard", "G.tsx", `<a href="/x" role="button" onClick={navigate}>Sign in</a>`],
+    ["a11y.role-without-keyboard", "H.tsx", `<input type="checkbox" role="switch" checked={on} onClick={toggle} />`],
+    ["a11y.role-without-keyboard", "I.tsx", `<div role="option" {...getItemProps({ item })} onClick={() => pick(item)}>{item.label}</div>`],
+    ["a11y.role-without-keyboard", "J.tsx", `<div role="tablist" onKeyDown={onArrow}>\n  {tabs.map((t) => <div key={t.id} role="tab" aria-selected={t.active} tabIndex={t.active ? 0 : -1} onClick={() => activate(t.id)}>{t.label}</div>)}\n</div>\n`],
+    // a11y.viewport-zoom-disabled
+    ["a11y.viewport-zoom-disabled", "B.html", `<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5" />\n`],
+    ["a11y.viewport-zoom-disabled", "Map.tsx", `export const layers = { maximumScale: 1, minimumScale: 0.5 };\n`],
+    // a11y.user-select-none-body: the WHOLE selector must be body/html/:root/*
+    ["a11y.user-select-none-body", "h.css", `.toolbar,\n.toolbar * { user-select: none; }\n`],
+    ["a11y.user-select-none-body", "c.css", `body {\n  margin: 0;\n  user-select: auto;\n}\n`],
+    // the noisy warn rules on benign real code
+    ["slop.ungated-hover", "D.tsx", `<nav><a className="text-gray-700 hover:bg-gray-100 hover:text-gray-900" href="/x">x</a></nav>`],
+    ["slop.ungated-hover", "styles.css", `.nav a:hover { background: #eee; color: #333; }\n`],
+    ["slop.ungated-hover", "j.css", `@media not all and (pointer: coarse) {\n  .btn:hover { transform: scale(1.05); }\n}\n`],
+    ["slop.slow-ui-animation", "e.css", `.loader { animation: spin 1.2s linear infinite; }\n`],
+    ["slop.slow-ui-animation", "panel.css", `.face.is-thinking { animation: ring 1.6s infinite; }\n`],
+    ["slop.slow-ui-animation", "E.tsx", `<SheetContent className="duration-500">x</SheetContent>\n`],
+    ["slop.buzzword", "B.tsx", `export const LockButton = ({ id }) => {\n  const unlock = useMutation(api.records.unlock);\n  return <button onClick={() => unlock(id)}>Unlock record</button>;\n};\n`],
+    ["slop.buzzword", "a.css", `.unlock-button {\n  background: transparent;\n}\n`],
+    ["slop.buzzword", "D.tsx", `<iframe seamless src="/x" title="Preview" />`],
+    ["a11y.input-font-under-16", "g.css", `input[type="submit"] { font-size: 14px; }\n`],
+    ["a11y.input-font-under-16", "e.css", `input::placeholder { font-size: 13px; }\n`],
+    ["a11y.input-font-under-16", "f.css", `.input-group-text { font-size: 14px; }\n`],
+    ["a11y.input-font-under-16", "E.tsx", `<input type="range" className="text-sm" aria-label="Volume" />`],
+    ["slop.img-no-dimensions", "F.tsx", `<img src={user.avatarUrl} alt="" className="h-10 w-10 rounded-full object-cover" />`],
+    ["slop.img-no-dimensions", "G.tsx", `export const Img = (props) => <img {...props} ref={ref} />;\n`],
+    ["slop.img-no-dimensions", "I.tsx", `<img src="/cover.jpg" alt="" style={{ aspectRatio: "16 / 9" }} />`],
+    ["slop.hard-offset-shadow", "b.css", `.ring { box-shadow: 0 0 0 1px red; }\n`],
+    ["slop.hard-offset-shadow", "c.css", `.btn { box-shadow: 0 1px 0 0 #fff; }\n`],
+  ];
+  for (const [rule, file, text] of clean) assert.deepEqual(run(file, text, rule), [], `${rule} :: ${file}: ${text.slice(0, 70)}`);
+  const hits = [
+    // [rule, file, text, line]
+    ["slop.ai-palette", "E.tsx", `<p className="text-[#8b5cf6]">Pro</p>`, 1],
+    ["slop.ai-palette", "h.css", `.badge { color: rgb(139, 92, 246); }`, 1],
+    ["slop.ai-palette", "i.css", `.badge { background-color: hsl(258, 90%, 66%); }`, 1],
+    ["slop.ai-palette", "k.css", `.badge {\n  color:\n    #8b5cf6;\n}`, 3],
+    ["slop.ai-palette", "K.tsx", `<span className="ring-pink-500 fill-violet-600">x</span>`, 1],
+    // one finding, on the animation line, when the keyframes are in the file
+    ["slop.marquee", "r.css", `.track { animation: marquee 30s linear infinite; }\n@keyframes marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }`, 1],
+    ["slop.marquee", "O.tsx", `<div className="animate-scroll-left">tick</div>`, 1],
+    ["slop.radial-halo", "g.css", `.orb { background: radial-gradient(circle, #f0f 0%, rgba(240,0,255,0) 70%); }`, 1],
+    ["slop.radial-halo", "f.css", `.orb { background: radial-gradient(circle, rgba(139,92,246,.5), rgba(139,92,246,0) 70%); filter: blur(40px); }`, 1],
+    ["slop.vague-label", "R.tsx", `<a href="/docs">Click&nbsp;here</a>`, 1],
+    ["slop.vague-label", "S.tsx", `<a href="/docs">Learn more <span aria-hidden="true">→</span></a>`, 1],
+    ["slop.vague-label", "P.tsx", `<button type="button">Ok</button>`, 1],
+    ["slop.vague-label", "Q.tsx", `<button type="button">yes</button>`, 1],
+    ["slop.vague-label", "O.tsx", `<Button onClick={onOk}>OK</Button>`, 1],
+    ["slop.are-you-sure", "J.tsx", `<DialogTitle>Are you sure?</DialogTitle>`, 1],
+    ["slop.are-you-sure", "M.tsx", `<p>Are you sure you want to delete <strong>{name}</strong>?</p>`, 1],
+    ["slop.are-you-sure", "L.tsx", "const t = `\n  Are you sure?`;", 1],
+    ["a11y.viewport-zoom-disabled", "K.tsx", `export const viewport = { width: "device-width", initialScale: 1, maximumScale: 1, userScalable: false };`, 1],
+    ["a11y.viewport-zoom-disabled", "L.html", `<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale = 1.00">`, 1],
+    ["a11y.viewport-zoom-disabled", "J.html", `<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=0">`, 1],
+    ["a11y.user-select-none-body", "G.tsx", `<body\n  className="min-h-screen bg-background font-sans antialiased select-none"\n>\n{children}\n</body>`, 2],
+    ["a11y.user-select-none-body", "j.scss", `body {\n  @apply select-none;\n}`, 2],
+    ["slop.hard-offset-shadow", "E.tsx", `<button className="shadow-[-4px_-4px_0_#000]">Go</button>`, 1],
+    ["slop.buzzword", "I.tsx", `<button title="Empowering teams">x</button>`, 1],
+  ];
+  for (const [rule, file, text, line] of hits) assert.deepEqual(run(file, text, rule).map((f) => f.line), [line], `${rule} :: ${file}: ${text.slice(0, 70)}`);
 });
 
 await test("lint: rule overrides (off/warn/error, full or short id), allowEmoji, unknown rule -> ConfigError", () => {
@@ -1006,6 +1204,128 @@ await test("guard: mixed changeset fails; gold-only and app-only pass; runtime f
   assert.equal(runGuard(tmpDir(), settings).status, "skipped");
 });
 
+// --- fixer (fix.*) ------------------------------------------------------------------------------
+
+await test("fixer: scanFixer flags the added lines of the positive fixtures and nothing of the negatives; isTestFile", () => {
+  const all = (file) => read(file).split("\n").map((text, i) => ({ line: i + 1, text }));
+  const positive = {
+    "fixer/positive.ts": { 3: "fix.narrative-comment", 4: "fix.narrative-comment", 7: "fix.defensive-fallback", 10: "fix.symptom-pattern", 13: "fix.symptom-pattern", 14: "fix.symptom-pattern", 15: "fix.symptom-pattern", 17: "fix.symptom-pattern", 19: "fix.symptom-pattern", 23: "fix.symptom-pattern", 26: "fix.deep-nesting", 39: "fix.symptom-pattern", 40: "fix.symptom-pattern" },
+    "fixer/positive.test.ts": { 3: "fix.symptom-pattern", 4: "fix.symptom-pattern", 6: "fix.symptom-pattern", 7: "fix.symptom-pattern" },
+    "fixer/positive.py": { 1: "fix.narrative-comment", 6: "fix.symptom-pattern" },
+    "fixer/test_sleep.py": { 6: "fix.symptom-pattern" },
+  };
+  for (const [file, expected] of Object.entries(positive)) {
+    const found = scanFixer({ file, text: read(file), added: all(file) });
+    assert.deepEqual(Object.fromEntries(found.map((f) => [f.line, f.rule])), expected, file);
+    for (const f of found) {
+      assert.equal(f.severity, f.rule === "fix.symptom-pattern" ? "error" : "warn", f.rule);
+      assert.ok(f.fix.length > 10 && f.snippet.length > 0, `${f.rule} needs a fix and a snippet`);
+    }
+  }
+  for (const file of ["fixer/negative.ts", "fixer/negative.test.ts"]) assert.deepEqual(scanFixer({ file, text: read(file), added: all(file) }), [], file);
+  // a swallowed promise rejection is the fallback rule's warning, never the error rule's veto
+  const fireAndForget = scanFixer({ file: "src/CopyButton.tsx", text: "const onClick = () => navigator.clipboard.writeText(text).catch(() => {});\n", added: [{ line: 1, text: "const onClick = () => navigator.clipboard.writeText(text).catch(() => {});" }] });
+  assert.deepEqual(fireAndForget.map((f) => `${f.rule}:${f.severity}`), ["fix.defensive-fallback:warn"]);
+  assert.deepEqual(scanFixer({ file: "src/u.tsx", text: "export const U = () => (\n  <div>\n    {/* @ts-expect-error */}\n    {broken}\n  </div>\n);\n", added: [{ line: 3, text: "    {/* @ts-expect-error */}" }] }).map((f) => f.rule), ["fix.symptom-pattern"], "a bare @ts-expect-error in a JSX comment");
+  // a fallback never vetoes: it is a warn; sleeps are flagged in a unit test only as waitForTimeout
+  assert.equal(failingAt(scanFixer({ file: "a.ts", text: "", added: [{ line: 1, text: "const a = x.b || {};" }] }).map((f) => ({ rule: f.rule, severity: f.severity, isNew: true })), "error"), false);
+  assert.deepEqual(scanFixer({ file: "src/a.test.ts", text: 'import { it } from "vitest";\n', added: [{ line: 2, text: "setTimeout(fn, 10); await sleep(5);" }] }), []);
+  assert.equal(scanFixer({ file: "src/a.spec.ts", text: "await page.waitForTimeout(100);\n", added: [{ line: 1, text: "await page.waitForTimeout(100);" }] }).length, 1);
+  // only added lines are judged: the same text with no added line is silent, and a catch that predates the change is not reported
+  assert.deepEqual(scanFixer({ file: "fixer/positive.ts", text: read("fixer/positive.ts"), added: [] }), []);
+  assert.deepEqual(scanFixer({ file: "a.ts", text: read("fixer/positive.ts"), added: [{ line: 3, text: "// added a retry here" }] }).map((f) => f.rule), ["fix.narrative-comment"]);
+  // the same `.skip(` is a finding in a test file and a plain method call elsewhere
+  assert.deepEqual(scanFixer({ file: "src/a.ts", text: "x.skip(1);\n", added: [{ line: 1, text: "x.skip(1);" }] }), []);
+  assert.equal(scanFixer({ file: "src/a.spec.ts", text: "x.skip(1);\n", added: [{ line: 1, text: "x.skip(1);" }] }).length, 1);
+  assert.deepEqual(["src/a.test.tsx", "tests/a.ts", "src/__tests__/a.ts", "src/a.ts", "gold/tests/x.spec.ts", "app/test_foo.py"].map(isTestFile), [true, true, true, false, true, true]);
+});
+
+
+// --- a11y.removed-signal ----------------------------------------------------------------------
+
+
+// --- trace: depends, assumes, overrides ------------------------------------------------------------
+
+await test("trace: Depends edges (missing id, cycle), Assumes without `checked by`, bare-string overrides, forwardable needs-decision", () => {
+  const depends = parseAcceptance(read("trace/ACCEPTANCE-depends.md"));
+  assert.deepEqual(depends.map((ax) => [ax.id, ax.depends]), [["AX-001", [{ ids: ["AX-002", "AX-009"], line: 5 }]], ["AX-002", [{ ids: ["AX-001"], line: 9 }]], ["AX-003", [{ ids: ["AX-002"], line: 13 }]]]);
+  // every id of a `Depends:` line is followed; the finding sits on the line that closes the cycle (AX-002 -> AX-001)
+  assert.deepEqual(dependencyCycle(depends), { path: ["AX-001", "AX-002", "AX-001"], line: 9 });
+  assert.equal(dependencyCycle(depends.slice(0, 1).concat(depends.slice(2))), null);
+  const second = parseAcceptance("## AX-001: a\n- Automation: manual: x\n- Depends: AX-003, AX-002\n\n## AX-002: b\n- Automation: manual: x\n- Depends: AX-001\n\n## AX-003: c\n- Automation: manual: x\n");
+  assert.deepEqual(dependencyCycle(second), { path: ["AX-001", "AX-002", "AX-001"], line: 7 }, "a cycle through the second id of a Depends line");
+  const root = tmpDir();
+  write(root, "gold/ACCEPTANCE.md", read("trace/ACCEPTANCE-depends.md"));
+  write(root, "gold/STANDARD.md", read("trace/STANDARD-assumes.md"));
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.slop.rules = { "slop.glow": "off", "slop.heading-skip": { severity: "warn", reason: "legacy pages skip levels", by: "Ada", review: "2027-06" } };
+  const r = runTrace(root, { settings });
+  const of = (rule) => r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}:${f.line ?? ""}:${f.severity}:${f.message}`);
+  assert.deepEqual(of("trace.acceptance-dependency-cycle"), [
+    "gold/ACCEPTANCE.md:5:error:AX-001 depends on AX-009: not in gold/ACCEPTANCE.md",
+    "gold/ACCEPTANCE.md:9:error:acceptance dependency cycle: AX-001 -> AX-002 -> AX-001",
+  ]);
+  assert.deepEqual(of("trace.assumption-unchecked"), ["gold/STANDARD.md:8:warn:assumption \"the export worker has 512 MB of memory\" is not checked by anything"]);
+  assert.deepEqual(of("trace.override-without-reason"), ["gold/manifest.json::warn:slop.rules.slop.glow is \"off\" (error by default) as a bare string: no reason is recorded"]);
+  assert.match(r.findings.find((f) => f.rule === "trace.override-without-reason").fix, /object form/);
+  assert.deepEqual(runTrace(root).findings.filter((f) => f.rule === "trace.override-without-reason"), [], "no settings, no override finding");
+  // needs-decision with the forwardable form
+  const decision = parseAcceptance(read("trace/ACCEPTANCE-decision.md"));
+  assert.deepEqual([decision[0].automation.decider, decision[0].automation.recommended, decision[0].automation.why], ["design lead", "yes, ship it in Q1", "the palette tokens change either way"]);
+  assert.equal(decision[1].automation.decider, undefined);
+  write(root, "gold/ACCEPTANCE.md", read("trace/ACCEPTANCE-decision.md"));
+  const messages = runTrace(root).findings.filter((f) => f.rule === "trace.needs-decision");
+  assert.deepEqual(messages.map((f) => f.message), [
+    "AX-001 needs a decision: should dark become a supported theme this quarter? (ask: design lead; recommended: yes, ship it in Q1; why it matters: the palette tokens change either way) (decider: design lead; recommended: yes, ship it in Q1; why it matters: the palette tokens change either way)",
+    "AX-002 needs a decision: is CSV enough or is XLSX required?",
+  ]);
+  assert.equal(messages[0].fix, "forward the question to design lead as written; the answer replaces needs-decision with a test or manual: in a gold-only change");
+  assert.equal(messages[1].fix, "a human answers the question, then replaces needs-decision with a test or manual: in a gold-only change");
+});
+
+await test("settings: slop.rules takes the string and the object form; activeRules/ruleOverrides apply both; invalid objects are ConfigError", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", {
+    version: 1,
+    settings: {
+      slop: { rules: { "slop.glow": { severity: "off", reason: "brand glow is part of the illustration", by: "Ada", review: "2027-06" }, "heading-skip": { severity: "warn", reason: "legacy pages" }, "slop.marquee": "error" } },
+      capture: { breakpoints: [640, 1024] },
+      app: { ready: { selector: "form[name=login]" } },
+    },
+  });
+  const { settings } = quiet(() => loadManifest(root));
+  assert.deepEqual(settings.slop.rules["slop.glow"], { severity: "off", reason: "brand glow is part of the illustration", by: "Ada", review: "2027-06" });
+  assert.deepEqual(settings.capture.breakpoints, [640, 1024]);
+  assert.deepEqual(settings.app.ready, { text: null, selector: "form[name=login]" });
+  const overrides = ruleOverrides(settings);
+  assert.deepEqual(overrides.map((o) => [o.rule, o.severity, o.reason, o.default, o.lowered]), [
+    ["slop.glow", "off", "brand glow is part of the illustration", "error", true],
+    ["slop.heading-skip", "warn", "legacy pages", "error", true],
+    ["slop.marquee", "error", null, "error", false],
+  ]);
+  const active = activeRules(settings);
+  assert.equal(active.find((rule) => rule.id === "slop.glow"), undefined);
+  assert.equal(active.find((rule) => rule.id === "slop.heading-skip").severity, "warn");
+  assert.equal(active.find((rule) => rule.id === "slop.marquee").severity, "error");
+  assert.deepEqual(ruleOverrides(structuredClone(DEFAULT_SETTINGS)), []);
+  const bad = (rules, pattern) => {
+    json(root, "gold/manifest.json", { version: 1, settings: { slop: { rules } } });
+    assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && pattern.test(e.message), JSON.stringify(rules));
+  };
+  bad({ "slop.glow": { severity: "maybe" } }, /slop\.rules\.slop\.glow must be an object whose severity is "off", "warn" or "error"/);
+  bad({ "slop.glow": { reason: "why" } }, /must be an object whose severity/);
+  bad({ "slop.glow": { severity: "off", reason: "  " } }, /reason is a non-empty string/);
+  bad({ "slop.glow": { severity: "off", by: 3 } }, /by is a string/);
+  bad({ "slop.glow": ["off"] }, /must be "off", "warn", "error" or an object/);
+  bad({ glow: "nope" }, /slop\.rules\.glow must be "off", "warn" or "error"/);
+  json(root, "gold/manifest.json", { version: 1, settings: { capture: { breakpoints: [0] } } });
+  assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && /capture\.breakpoints must be an array of positive integers/.test(e.message));
+  json(root, "gold/manifest.json", { version: 1, settings: { app: { ready: { text: 3 } } } });
+  assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && /app\.ready\.text must be a string or null/.test(e.message));
+});
+
+
+
 // --- tests runner ---------------------------------------------------------------------------------
 
 await test("tests-runner: failing/passing/null commands, missing config, GOLDBERRY_BASE_URL, experiments parity, dry-run", () => {
@@ -1158,14 +1478,14 @@ await test("check.mjs: exit 0 on a clean project; check.json shape; the machine 
   assert.deepEqual(check.findings, []);
   assert.deepEqual(
     check.checks.map((c) => `${c.id}:${c.status}`),
-    ["guard:pass", "slop:pass", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped"],
+    ["guard:pass", "fixer:pass", "slop:pass", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped"],
   );
   assert.equal(check.checks.find((c) => c.id === "a11y").reason, "a11y.mjs not installed under gold/scripts");
   assert.match(check.checks.find((c) => c.id === "openapi").reason, /no OpenAPI document found/);
   assert.equal(check.checks.find((c) => c.id === "tests").reason, "tests.playwrightCommand is null; tests.unitCommand is null");
   assert.ok(check.checks.every((c) => Number.isInteger(c.durationMs) && typeof c.summary === "string"));
   assert.deepEqual(check.coverage, { acceptance: { total: 1, automated: 0, manual: 1, needsDecision: 0, noAutomation: 0, unautomated: 0 }, standard: { total: 1, compiled: 1, manual: 0, uncompiled: 0 }, components: { total: 1, unitTested: 1 }, pages: { total: 2, frozen: 1 }, endpoints: { total: 1 } });
-  assert.deepEqual(check.sources, ["guard", "slop", "trace"]);
+  assert.deepEqual(check.sources, ["guard", "fix", "slop", "trace"]);
   assert.match(r.stdout.trim(), new RegExp(`^check: ${runId} karat=24 errors=0 warns=0 parked=0$`));
   assert.equal(r.stdout.trim().split("\n").length, 1, "one machine line on stdout");
   assert.equal(readJson(root, `gold/runs/${runId}/pipeline.json`).status, "open");
@@ -1206,9 +1526,9 @@ await test("check.mjs: exit 1 with a slop finding, --fail-on warn, --only, --lev
   const quick = makeProject();
   const q = checkIn(quick, ["--level", "quick"]);
   assert.equal(q.status, EXIT.OK, q.stderr);
-  assert.deepEqual(checkJson(quick, runIdOf(q)).checks.map((c) => c.id), ["guard", "slop", "openapi", "trace"]);
+  assert.deepEqual(checkJson(quick, runIdOf(q)).checks.map((c) => c.id), ["guard", "fixer", "slop", "openapi", "trace"]);
   const full = checkIn(quick, ["--level", "full"]);
-  assert.deepEqual(checkJson(quick, runIdOf(full)).checks.map((c) => `${c.id}:${c.status}`), ["guard:pass", "slop:pass", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped", "bombadil:skipped"]);
+  assert.deepEqual(checkJson(quick, runIdOf(full)).checks.map((c) => `${c.id}:${c.status}`), ["guard:pass", "fixer:skipped", "slop:pass", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped", "bombadil:skipped"]);
   assert.equal(checkJson(quick, runIdOf(full)).checks.at(-1).reason, "bombadil.enabled is false");
   const phaseOn = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, phase: { enabled: true } } } });
   const withPhase = checkIn(phaseOn, ["--level", "full"]);
@@ -1242,13 +1562,13 @@ await test("check.mjs: exit 1 with a slop finding, --fail-on warn, --only, --lev
 });
 
 await test("check.mjs: --base limits slop to changed files (include/exclude honoured) and marks findings at base isNew:false", () => {
-  const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE, "src/legacy.css": ".old { transition: all .2s; }\n" } });
+  const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE, "src/legacy.css": ".old { transition: height .2s; }\n" } });
   const before = checkIn(root, ["--only", "slop"]);
   assert.equal(before.status, EXIT.FAIL, "without --base every file is linted");
   const all = checkJson(root, runIdOf(before));
-  assert.deepEqual(all.findings.map((f) => `${f.file}:${f.rule}`), ["src/Hero.tsx:slop.gradient-text", "src/legacy.css:slop.animated-layout"]);
-  assert.equal(all.checks[0].summary, "3 file(s) linted, 2 finding(s) (2 new)");
-  write(root, "src/legacy.css", "/* untouched since the base commit */\n.old { transition: all .2s; }\n");
+  assert.deepEqual(all.findings.map((f) => `${f.file}:${f.rule}`), ["src/Hero.tsx:slop.gradient-text", "src/legacy.css:slop.animated-layout", "src/legacy.css:a11y.reduced-motion-absent"]);
+  assert.equal(all.checks[0].summary, "3 file(s) linted, 3 finding(s) (3 new)");
+  write(root, "src/legacy.css", "/* untouched since the base commit */\n.old { transition: height .2s; }\n");
   const changed = checkIn(root, ["--only", "slop", "--base", "main"]);
   assert.equal(changed.status, EXIT.OK, "the only finding existed at base (its line moved): no veto");
   const c = checkJson(root, runIdOf(changed));
@@ -1261,6 +1581,15 @@ await test("check.mjs: --base limits slop to changed files (include/exclude hono
     checkJson(root, runIdOf(added)).findings.map((f) => `${f.file}:${f.rule}:${f.isNew}`),
     ["src/New.tsx:slop.gradient-text:true", "src/legacy.css:slop.animated-layout:false"],
   );
+  // a11y.reduced-motion-absent is about what the change set adds: a movement that predates the base never counts …
+  assert.ok(!checkJson(root, runIdOf(added)).findings.some((f) => f.rule === "a11y.reduced-motion-absent"));
+  // … a movement the change adds needs a reduced-motion guard somewhere in the UI files
+  const guarded = makeProject({ files: { ...CLEAN_GOLD, "src/legacy.css": ".old { color: red; }\n" } });
+  write(guarded, "src/legacy.css", ".old { transition: height .2s; }\n@media (prefers-reduced-motion: reduce) { .old { transition: none } }\n");
+  assert.equal(checkIn(guarded, ["--only", "slop", "--base", "main"]).status, EXIT.OK);
+  write(guarded, "src/legacy.css", ".old { transition: height .2s; }\n");
+  const unguarded = checkJson(guarded, runIdOf(checkIn(guarded, ["--only", "slop", "--base", "main"])));
+  assert.deepEqual(unguarded.findings.filter((f) => f.rule === "a11y.reduced-motion-absent").map((f) => `${f.source}:${f.severity}:${f.file}:${f.line}`), ["a11y:error:src/legacy.css:1"]);
   const noChange = makeProject();
   const clean = checkIn(noChange, ["--only", "slop", "--base", "main"]);
   assert.equal(clean.status, EXIT.OK, clean.stderr);
@@ -1489,7 +1818,7 @@ await test("check.mjs: --dry-run prints the a11y/tests/bombadil/phase commands, 
   const check = checkJson(root, runIdOf(r));
   assert.equal(check.dryRun, true);
   assert.equal(check.exitCode, 0);
-  assert.deepEqual(check.checks.map((c) => `${c.id}:${c.status}`), ["guard:pass", "slop:fail", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped", "bombadil:skipped", "phase:skipped", "exp:pass"]);
+  assert.deepEqual(check.checks.map((c) => `${c.id}:${c.status}`), ["guard:pass", "fixer:pass", "slop:fail", "openapi:skipped", "trace:pass", "a11y:skipped", "tests:skipped", "bombadil:skipped", "phase:skipped", "exp:pass"]);
   assert.match(r.stderr, /dry-run: would run .*a11y\.mjs --base main --experiments new-nav  \(cwd [^)]*, env GOLDBERRY_RUN_ID=[\w-]+\)/);
   assert.match(r.stderr, /dry-run: would run Playwright command: node marker\.mjs --config gold\/playwright\.config\.ts/);
   assert.match(r.stderr, /dry-run: would run unit command: node marker\.mjs unit/);
@@ -1892,3 +2221,128 @@ await test("report: eye findings are review-only — a run with only eye finding
 const failed = results.filter((ok) => !ok).length;
 console.log(`\n${results.length - failed}/${results.length} passed${failed ? `, ${failed} FAILED` : ""}`);
 process.exitCode = failed ? 1 : 0;
+
+await test("fixer: changedLines gives + and - lines per file; the check stage scans them (skipped without --base), Karat caps fix.* errors at 4", () => {
+  const root = makeProject({ files: { ...CLEAN_GOLD, "src/save.ts": read("fixer/negative.ts") } });
+  write(root, "src/save.ts", read("fixer/positive.ts"));
+  const lines = changedLines(root, "main", ["src/save.ts"]).get("src/save.ts");
+  assert.equal(lines.removed.length > 0 && lines.added.length > 0, true);
+  assert.ok(lines.added.some((l) => l.line === 3 && l.text === "// added a retry here"));
+  const r = checkIn(root, ["--only", "fixer", "--base", "main"]);
+  assert.equal(r.status, EXIT.FAIL, r.stderr);
+  const check = checkJson(root, runIdOf(r));
+  const fixer = check.checks.find((c) => c.id === "fixer");
+  assert.equal(fixer.status, "fail");
+  assert.match(fixer.summary, /1 changed file\(s\), \d+ added line\(s\) scanned, \d+ finding\(s\)/);
+  assert.ok(check.findings.every((f) => f.source === "fix" && f.rule.startsWith("fix.") && f.file === "src/save.ts"));
+  assert.ok(check.findings.some((f) => f.rule === "fix.symptom-pattern" && f.severity === "error"));
+  assert.ok(check.findings.some((f) => f.rule === "fix.narrative-comment" && f.severity === "warn"));
+  assert.ok(check.findings.some((f) => f.rule === "fix.defensive-fallback" && f.severity === "warn"));
+  assert.deepEqual(check.sources, ["fix"]);
+  const errors = check.findings.filter((f) => f.severity === "error").length;
+  assert.ok(errors > 4, "more than four errors in the fixture");
+  assert.equal(check.karat, 24 - 4, "fixer shortcuts: 1 each, capped at 4");
+  assert.deepEqual(check.karatBreakdown, [{ item: "fixer shortcuts", count: errors, points: 4 }]);
+  // an untracked, non-ignored file is a file the change set adds: every line is judged
+  write(root, "src/New.ts", "export const x = y as any;\n");
+  const untracked = checkJson(root, runIdOf(checkIn(root, ["--only", "fixer", "--base", "main"])));
+  assert.ok(untracked.findings.some((f) => f.rule === "fix.symptom-pattern" && f.file === "src/New.ts" && f.line === 1), "an untracked new file is scanned line by line");
+  // a catch emptied by deleting its handler line (the `catch` line itself is untouched)
+  const emptied = makeProject({ files: { ...CLEAN_GOLD, "src/r.ts": 'export function r() {\n  try {\n    save();\n  } catch (e) {\n    report.error("save failed", e);\n  }\n}\n' } });
+  write(emptied, "src/r.ts", "export function r() {\n  try {\n    save();\n  } catch (e) {\n  }\n}\n");
+  const emptiedCheck = checkJson(emptied, runIdOf(checkIn(emptied, ["--only", "fixer", "--base", "main"])));
+  assert.deepEqual(emptiedCheck.findings.map((f) => `${f.rule}:${f.file}:${f.line}`), ["fix.symptom-pattern:src/r.ts:4"]);
+  // no --base: nothing to scan, and it says so
+  const noBase = checkJson(root, runIdOf(checkIn(root, ["--only", "fixer"])));
+  assert.match(noBase.checks[0].summary, /skipped — no --base/);
+  assert.equal(noBase.exitCode, EXIT.OK);
+  assert.deepEqual(karatBreakdown([{ rule: "fix.deep-nesting", severity: "warn", isNew: true }]).deductions.find((d) => d.item === "fixer shortcuts"), { item: "fixer shortcuts", count: 0, points: 0 });
+});
+
+await test("a11y.removed-signal: a dropped accessibility attribute is a warning (a diff heuristic) on the removed line; an equivalent replacement passes", () => {
+  const lines = (file) => read(file).split("\n").map((text, i) => ({ line: i + 1, text }));
+  const removed = removedSignals(lines("lint/removed-before.tsx"), lines("lint/removed-after.tsx"));
+  assert.deepEqual(removed.map((f) => `${f.line}: ${f.message}`), ["4: aria-label removed with no replacement (was line 4)", "5: alt removed with no replacement (was line 5)"], "the finding sits on the removed line");
+  assert.deepEqual(removedSignals(lines("lint/removed-before.tsx"), lines("lint/replaced-after.tsx")), []);
+  // a line that moved or only changed value is not a removal
+  assert.deepEqual(removedSignals([{ line: 2, text: '<button aria-label="Close" onClick={onClose}>×</button>' }], [{ line: 9, text: '<button aria-label="Dismiss" onClick={onClose}>×</button>' }]), []);
+  // QA probes that were false alarms: equivalences, attributes matched only inside a tag, longhands, comments
+  const removedLine = (text, added, file = "src/X.tsx") => removedSignals([{ line: 3, text }], added.map((text) => ({ line: 3, text })), file);
+  assert.deepEqual(removedLine('      <button aria-label="Close" onClick={onClose}>×</button>', ['      <button onClick={onClose}>Close</button>']), [], "visible text replaces the label");
+  assert.deepEqual(removedLine('  return <div role="button" tabIndex={0} onClick={open}>Open</div>;', ['  return <Button onClick={open}>Open</Button>;']), [], "a component with the role built in");
+  assert.deepEqual(removedLine('  return <div role="dialog" aria-modal="true">{children}</div>;', ['  return <dialog open={open}>{children}</dialog>;']), [], "the native element for the role");
+  assert.deepEqual(removedLine('export const Field = () => <input aria-describedby="email-error" />;', ['export const Field = () => <input aria-invalid="true" aria-errormessage="email-error" />;']), [], "aria-errormessage for aria-describedby");
+  assert.deepEqual(removedLine("  outline-offset: 2px;", ["  outline: 2px solid blue;"], "src/styles.css"), [], "a longhand is not the outline");
+  assert.deepEqual(removedLine("  const lang = useLocale();", ["  const locale = useLocale();"]), [], "a variable named lang is not the attribute");
+  assert.deepEqual(removedLine("  const SELECTOR = '[tabindex]:not([tabindex=\"-1\"])';", ["  const SELECTOR = FOCUSABLE;"]), [], "a string that mentions tabindex");
+  assert.deepEqual(removedLine("{/* <button aria-label=\"Close\">×</button> */}", []), [], "a deleted comment");
+  assert.deepEqual(removedLine('<html lang="en">', ["<html>"], "src/index.html").map((f) => f.message), ["lang removed with no replacement (was line 3)"], "lang only, not dir");
+  assert.deepEqual(removedLine('  <img src="/a.png" alt="Logo" />', ['  <img src="/a.png" />', "  {/* alt= added later */}"]).map((f) => f.message), ["alt removed with no replacement (was line 3)"], "a + comment naming the signal is not a replacement");
+  const root = makeProject({ files: { ...CLEAN_GOLD, "src/Row.tsx": read("lint/removed-before.tsx") } });
+  write(root, "src/Row.tsx", read("lint/removed-after.tsx"));
+  const dropped = checkJson(root, runIdOf(checkIn(root, ["--only", "slop", "--base", "main"])));
+  const signal = dropped.findings.filter((f) => f.rule === "a11y.removed-signal");
+  assert.deepEqual(signal.map((f) => `${f.source}:${f.severity}:${f.file}:${f.line}`), ["a11y:warn:src/Row.tsx:4", "a11y:warn:src/Row.tsx:5"]);
+  assert.match(signal[0].message, /aria-label removed with no replacement \(was line 4\) in src\/Row\.tsx/);
+  // the dropped alt is also the error a11y.img-alt; the removed-signal warnings themselves never veto
+  assert.deepEqual(dropped.findings.filter((f) => f.severity === "error").map((f) => f.rule), ["a11y.img-alt"]);
+  assert.equal(failingAt(signal, "error"), false, "a warning never vetoes: the render-based diff.aria.name-loss stays the veto");
+  assert.equal(karatBreakdown(signal).karat, 24, "a warning deducts nothing");
+  assert.equal(checkIn(root, ["--only", "slop", "--base", "main", "--fail-on", "warn"]).status, EXIT.FAIL);
+  write(root, "src/Row.tsx", read("lint/replaced-after.tsx"));
+  const replaced = checkJson(root, runIdOf(checkIn(root, ["--only", "slop", "--base", "main"])));
+  assert.ok(!replaced.findings.some((f) => f.rule === "a11y.removed-signal"), JSON.stringify(replaced.findings.map((f) => f.rule)));
+  assert.equal(replaced.exitCode, EXIT.OK);
+});
+
+await test("guard: diff.devex-config-touched names the developer surface that changed (config files, scripts, manifest-named files)", () => {
+  const root = makeProject();
+  json(root, "package.json", { scripts: { dev: "node server.js", test: "node t.js" } });
+  write(root, "server.js", "1\n");
+  write(root, "auth/admin.json", "{}\n");
+  json(root, "gold/manifest.json", { ...PROJECT_MANIFEST, roles: [{ id: "admin", storageState: "auth/admin.json" }] });
+  commit(root, "base");
+  const touched = (files) => devexTouched(root, "HEAD", { app: { startCommand: "node server.js --port {port}" } }, [{ storageState: "auth/admin.json" }], files).map((f) => `${f.rule}:${f.severity}:${f.source}:${f.message}`);
+  assert.deepEqual(touched(["src/App.tsx"]), []);
+  assert.deepEqual(touched([".env.example", "src/App.tsx"]), ["diff.devex-config-touched:warn:diff:developer surface changed (.env.example): say in the MR description what a developer must do differently"]);
+  assert.deepEqual(touched(["docker-compose.yml", "Procfile", "Makefile"]).length, 1);
+  // package.json without a script change, or a lock file alone, is not developer surface
+  assert.deepEqual(touched(["package.json", "package-lock.json"]), []);
+  write(root, "package.json", JSON.stringify({ scripts: { dev: "node server.js --port {port}", test: "node t.js" } }));
+  assert.deepEqual(touched(["package.json"]), ["diff.devex-config-touched:warn:diff:developer surface changed (package.json (scripts)): say in the MR description what a developer must do differently"]);
+  assert.deepEqual(touched(["package-lock.json"]), ["diff.devex-config-touched:warn:diff:developer surface changed (package-lock.json (with a package.json script change)): say in the MR description what a developer must do differently"]);
+  write(root, "package.json", JSON.stringify({ scripts: { dev: "node server.js", test: "node t.js" } }));
+  assert.deepEqual(touched(["server.js", "auth/admin.json", "src/App.tsx"]), ["diff.devex-config-touched:warn:diff:developer surface changed (server.js (named in gold/manifest.json), auth/admin.json (named in gold/manifest.json)): say in the MR description what a developer must do differently"]);
+  // through check.mjs: the guard check carries it and `diff` joins the sources
+  write(root, ".env.example", "REQUIRED_KEY=\n");
+  const r = checkIn(root, ["--only", "guard", "--base", "HEAD"]);
+  const check = checkJson(root, runIdOf(r));
+  assert.equal(r.status, EXIT.OK, "a warn never vetoes");
+  assert.deepEqual(check.findings.map((f) => `${f.check ?? ""}${f.rule}:${f.source}`), ["diff.devex-config-touched:diff"]);
+  assert.deepEqual(check.sources, ["guard", "diff"]);
+});
+
+await test("report: lists every rule that is off or lowered with its reason ('no reason given' for a bare string)", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", {
+    version: 1,
+    pages: PROJECT_MANIFEST.pages,
+    settings: { slop: { rules: { "slop.glow": { severity: "off", reason: "brand glow is part of the illustration" }, "slop.marquee": "off", "slop.heading-skip": { severity: "warn", reason: "legacy pages" }, "slop.ai-palette": "error" } } },
+  });
+  json(root, "gold/runs/r-rules/pipeline.json", { runId: "r-rules", status: "open", createdAt: "2026-12-15T00:00:00.000Z" });
+  json(root, "gold/runs/r-rules/check.json", checkArtifact([]));
+  const r = reportIn(root, ["--run", "r-rules"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const report = readJson(root, "gold/runs/r-rules/report.json");
+  assert.deepEqual(report.rulesOff, [
+    { rule: "slop.glow", severity: "off", reason: "brand glow is part of the illustration", by: null, review: null },
+    { rule: "slop.heading-skip", severity: "warn", reason: "legacy pages", by: null, review: null },
+    { rule: "slop.marquee", severity: "off", reason: null, by: null, review: null },
+  ]);
+  const body = fs.readFileSync(path.join(root, "gold/runs/r-rules/report.md"), "utf8");
+  assert.match(body, /## Rules off \(3\)/);
+  assert.match(body, /- Rules off: slop\.glow — brand glow is part of the illustration/);
+  assert.match(body, /- Rules off: slop\.marquee — no reason given/);
+  assert.match(body, /- Rules off: slop\.heading-skip — legacy pages/);
+  assert.ok(!body.includes("slop.ai-palette"), "a raised rule is not off");
+});

@@ -125,6 +125,7 @@ Settings: `bombadil: { enabled, timeLimit: "5m", spec: "gold/properties.ts", arg
 | openapi breaking | 2 each | 8 |
 | tests failing | 4 | — |
 | guard | 6 | — |
+| `fixer` shortcuts (`fix.*` errors) | 1 each | 4 |
 | frozen-page pixel change or broken page | 1 each | 6 |
 | `exp.parity-failed` | 1 each | 4 |
 | phase new critical | 1 each | 4 |

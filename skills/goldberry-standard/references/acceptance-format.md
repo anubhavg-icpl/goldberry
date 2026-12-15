@@ -9,6 +9,7 @@ Acceptance examples are written from the spec, routes and API contract BEFORE an
 - Given <state>
 - When <action>
 - Then <observable result, with a time bound where relevant>
+- Depends: AX-001, AX-002        (optional)
 - Automation: gold/tests/<file>.spec.ts
 ```
 
@@ -19,9 +20,10 @@ Acceptance examples are written from the spec, routes and API contract BEFORE an
 - The last line is exactly one of:
   - `- Automation: gold/tests/<file>.spec.ts` — the enforcing test's title must contain the AX id. `trace.acceptance-unautomated` fails when this names a test that does not exist.
   - `- Automation: manual: <why it cannot be automated>` — a warning, accepted.
-  - `- Automation: needs-decision: <the question for the human>` — a warning, and it blocks generation (P5).
+  - `- Automation: needs-decision: <the question for the human> (ask: <role>; recommended: <answer>; why it matters: <one line>)` — a warning, and it blocks generation (P5).
+- Optional `- Depends: AX-###[, AX-###]`: this example cannot be generated until each listed example has a passing test (`../../goldberry-generate/SKILL.md` generates in that order). A cycle, or an id that does not exist, is `trace.acceptance-dependency-cycle` (error).
 
-The trace rules that read this file: `trace.acceptance-unautomated` (error: an id names a test that does not exist), `trace.acceptance-no-automation` (warn: a missing `Automation:` line), `trace.needs-decision` (warn: a question is open; it blocks generation). Add an `Automation:` line to every example.
+The trace rules that read this file: `trace.acceptance-unautomated` (error: an id names a test that does not exist), `trace.acceptance-no-automation` (warn: a missing `Automation:` line), `trace.needs-decision` (warn: a question is open; it blocks generation), `trace.acceptance-dependency-cycle` (error: a `Depends:` cycle or unknown id). Add an `Automation:` line to every example.
 
 ## How to write Then lines that compile
 
@@ -31,8 +33,10 @@ The trace rules that read this file: `trace.acceptance-unautomated` (error: an i
 - Name roles and pages by their manifest ids so the generator can wire fixtures.
 - No implementation words: not "the API returns 401" but "the user is returned to the login page and sees a message that the session expired".
 - Include the negative examples for every flow: wrong password, empty list, forbidden role, expired session, another tenant's id, already-taken value, network failure.
+- One example per entry point of the page (link, menu item, shortcut, deep link, redirect); an entry point not reached is `unknown: entry point <name> not reached (<what blocked>)`.
+- Interruptions are examples too: an animation that is interrupted mid-way ends in a defined state and never swallows the next click.
 
-## Eight worked examples
+## Nine worked examples
 
 ### 1. Login (positive and negative)
 
@@ -153,6 +157,19 @@ The trace rules that read this file: `trace.acceptance-unautomated` (error: an i
 - And the dialog stays open with every entered value preserved
 - And the text "Something went wrong" is not visible
 - Automation: gold/tests/user-form.spec.ts
+```
+
+### 9. Interrupted motion (with a dependency)
+
+```markdown
+## AX-024: A drawer closed mid-animation ends closed and does not swallow the next click
+- Depends: AX-023
+- Given the settings drawer is opening (its open animation just started)
+- When the user activates "Close" at about 30% of the open duration
+- Then within 1 second the drawer is closed and no dialog is visible
+- And when the user activates the "Settings" menu item at about 70% of the original duration
+- Then the drawer opens again within 1 second
+- Automation: gold/tests/drawer.spec.ts
 ```
 
 ## Coverage

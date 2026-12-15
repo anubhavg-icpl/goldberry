@@ -15,7 +15,7 @@ export function CleanPage({ user, onClose }) {
       <div tabIndex={0} role="button">ok</div>
       <label htmlFor="q">Search</label>
       <input id="q" name="q" placeholder="Invoice number" />
-      <button className="outline-none focus-visible:ring-2">ok</button>
+      <button className="outline-none focus-visible:ring-2">Dismiss</button>
       <p className="transition-opacity">x</p>
       <p>It's ready.</p>
       <span aria-hidden="true">•</span>

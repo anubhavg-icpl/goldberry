@@ -78,3 +78,38 @@ export const defaultGradient = {
     }
   },
 };
+
+const GRID_LAYER = /\blinear-gradient\([^)\]]*1px\s*[,_]\s*transparent[_\s]+1px/g;
+
+/** Two hairline `linear-gradient(… 1px, transparent 1px)` layers with a background-size: the graph-paper background (mechanism from pbakaus/impeccable, Apache-2.0). */
+export const gridBackground = {
+  id: "slop.grid-background",
+  severity: "warn",
+  fix: "drop the grid lines; use a flat surface token or a real data grid for tabular content",
+  scan(ctx) {
+    ctx.eachCodeLine((line, text) => {
+      if ((text.match(GRID_LAYER) ?? []).length >= 2 && /bg-\[\s*size:|\[?\s*background-size\s*:/.test(text)) ctx.emit(line, "grid-line background");
+    });
+    for (const block of ctx.blocks()) {
+      const layers = findDecls(block.decls, ["background", "background-image"]).flatMap((d) => d.value.match(GRID_LAYER) ?? []);
+      if (layers.length >= 2 && findDecls(block.decls, ["background-size"]).length > 0) ctx.emit(ctx.lineOf(block.declStart), "grid-line background");
+    }
+  },
+};
+
+/** `repeating-*-gradient`: stripes and bars (mechanism from pbakaus/impeccable, Apache-2.0). */
+export const repeatingGradient = {
+  id: "slop.repeating-gradient",
+  severity: "warn",
+  fix: "replace the stripes with a flat surface token, or a single gradient when the brand guide defines one",
+  scan(ctx) {
+    const re = /\brepeating-(?:linear|radial|conic)-gradient\(/;
+    ctx.eachCodeLine((line, text) => {
+      if (re.test(text)) ctx.emit(line, "repeating gradient (stripes)");
+    });
+    for (const block of ctx.blocks()) {
+      const d = findDecls(block.decls, ["background", "background-image"]).find((d) => re.test(d.value));
+      if (d) ctx.emit(ctx.lineOf(block.declStart + d.index), "repeating gradient (stripes)");
+    }
+  },
+};

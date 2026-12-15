@@ -113,7 +113,9 @@ Every script accepts `--help` (flags with examples) and `--dry-run` (prints what
 
 | Level | Checks | Use |
 |---|---|---|
-| `quick` | slop, openapi, trace, guard | local loop while editing; seconds, no browser |
+| `quick` | slop, openapi, trace, guard, fixer | local loop while editing; seconds, no browser |
+
+`fixer` judges only the added lines of the change set (`--base` required); `fix.symptom-pattern` is an error.
 | `standard` (default) | quick + a11y, tests | every MR in CI |
 | `full` | standard + bombadil (+ phase only when `settings.phase.enabled`) | nightly or before a release |
 

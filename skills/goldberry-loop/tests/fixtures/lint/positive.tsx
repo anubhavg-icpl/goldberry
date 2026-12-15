@@ -20,7 +20,7 @@ export function SlopPage() {
       <input placeholder="Search" />
       <input id="email" placeholder="Email" />
       <label htmlFor="email">Email</label>
-      <button className="outline-none focus:ring-2">ok</button>
+      <button className="outline-none focus:ring-2">Dismiss</button>
       <button className="focus:outline-none">bad</button>
       <div style={{ boxShadow: "0 0 10px rgba(0,0,255,.5)" }}>glow</div>
       <p className="transition-all">x</p>
