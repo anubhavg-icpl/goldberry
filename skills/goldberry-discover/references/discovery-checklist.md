@@ -16,6 +16,7 @@ Places, in order:
 5. Backend alongside the frontend: `requirements.txt`, `pyproject.toml`, `go.mod`, `Gemfile`, `composer.json`, `pom.xml`, `build.gradle`.
 
 Record: framework + version, bundler, TypeScript or not, package manager, install command, start command (dev), build command, output directory.
+Record `surfaces`: every surface the product has and which one is primary, for example `surfaces: web UI (primary), CLI, API, mobile web`. goldberry judges the web UI only; each other surface is handed to the project's own tooling (its CLI tests, API contract tests, native test runner) and named as such under "Not verified".
 
 ## 2. Router and route list
 
@@ -27,6 +28,8 @@ Places, in order:
 5. If a dev server can be started: open it with agent-browser (`agent-browser open <url>`, `agent-browser snapshot -i`, `agent-browser click @e1`, `agent-browser get url`) and follow in-app links. Only for confirming that a cited route renders; see `agent-browser.md`. Never Playwright MCP, Selenium or Puppeteer.
 
 Record for each route: `path`, `file:line`, whether it is public or behind auth, and whether it has a state worth testing (`?tab=`, `?fixture=`, `?page=`). Dynamic segments (`[id]`, `:id`) are recorded with a concrete id only if seed data or a fixture file provides one; otherwise as `unknown: concrete id for <route>`.
+
+When the app has more routes than one pass can cite, order them by churn and map the top first: `git log --format= --name-only <since> -- <route dir> | sort | uniq -c | sort -rn` (most-changed first). The routes not reached are `unknown: <n> routes not mapped (beyond the churn cutoff at <count> commits since <since>)`, with the count.
 
 ## 3. Component inventory and design system
 
@@ -80,6 +83,8 @@ Places, in order:
 5. The host's ports in use if a dev server is already running.
 
 Record: install command, start command, default port, dev URL, staging URL if written in a config (never production as a test target), build command.
+
+Record `isolation`: whether a second instance of the app can run side by side with the one a person is using, and through what: `isolation: second instance possible via port (PORT)`, `via data dir (DATA_DIR)`, `via browser profile (agent-browser --session <name> --profile <dir>)`, or `unknown: no disposable port, data dir or profile found (ask: <who runs the app>)`. Two drives of one instance are never assumed to be isolated.
 
 ## 8. Existing tests
 
@@ -138,4 +143,7 @@ unknown: production build command not documented
 
 ## Learned Workspace Facts           (at most 12 bullets; durable, net-new, no secrets)
 - The dev server needs port 5173 free; the seeds must be run before any role can sign in.
+- isolation: second instance possible via port (package.json:9)      (section 7)
+- surfaces: web UI (primary), REST API                                 (section 1)
+- not verified on the real target: staging SSO was replaced by a seeded local admin login   (written by goldberry-standard, outside the 12)
 ```

@@ -10,6 +10,10 @@
 4. **Consensus (optional).** With a second provider, an item both flag is a finding and an item one flags is a review. Without a second provider every finding is "review". Each region gets a verdict of `pass`, `fail` or `inconclusive`. The schema is requested in prose; Pi has no JSON-output flag, so output that does not parse is `inconclusive`, never `pass`.
 5. **Output.** `eye.json` holds `regions[] { id, page, viewport, theme, status: reviewed|unreviewed, findings[], error? }` and `findings[] { page, region, element, category, severity, confidence, evidence, expected, domCheck: { status: confirmed|contradicted|unavailable, detail }, flags, triage: finding|review }`. Unreviewed regions are reported as "not reviewed", never as clean. Experiment variant deltas are reviewed too. Eye never deducts Karat. `summary` holds `regions` (attempted), `total`, `reviewed`, `unreviewed` (every region not reviewed: the cap, provider errors, unusable output), `verdicts`; `models` names the model each CLI reported, else the configured one, else `cli-default`.
 
+## Before an item is reported
+
+A flag the agent confirms by searching the source is vetted first: every hit is checked at its `file:line`; by-design, duplicate and exempt hits are dropped and counted, never reported. An uncertain judgement becomes a feel-check step for the human, not a finding. Each output line ends with its evidence basis: `verified from source` or `needs a real phone` (hover latched after tap, input zoom on focus, safe-area overlap), because a desktop browser cannot show those.
+
 ## Providers
 
 | `--provider` | Model | Notes |

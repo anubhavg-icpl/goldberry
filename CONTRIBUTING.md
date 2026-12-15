@@ -26,7 +26,7 @@ Work lands in lanes. Stay inside yours; ask the owner of another lane (or open a
 | shell | `README.md`, `LICENSE`, `CONTRIBUTING.md`, `.gitignore`, `.github/**`, `.claude-plugin/**`, `.cursor-plugin/**`, `AGENTS.md`, `docs/**`, `references/design-md/**` |
 | skills-core | `skills/goldberry-{discover,standard,generate,heal,triage}/**` |
 | skills-ops | `skills/goldberry-{check,diff,eye}/**` |
-| loop | `skills/goldberry-loop/` skills; scripts `frame`, `state`, `common`, `check`, `report`, `serve`, `baseline`, `png`, `overlay`; tests `core.mjs`, `frame.mjs` |
+| loop | `skills/goldberry-loop/` skills; scripts `frame`, `state`, `common`, `check`, `report`, `serve`, `baseline`, `png`, `overlay`, `doctor`; tests `core.mjs`, `frame.mjs` |
 | browser | scripts `a11y`, `perf`, `baseline`: the ONLY scripts that spawn a browser; tests `browser.mjs` |
 | diff | scripts `diff`, `aria-diff`, `api-diff`, `openapi-diff`, `ab`, `experiments`; tests `diff.mjs` |
 | eye | scripts `eye`, `vision/*`; tests `eye.mjs` |
@@ -35,7 +35,7 @@ Work lands in lanes. Stay inside yours; ask the owner of another lane (or open a
 | examples | `examples/northwind/**` |
 | templates | `skills/goldberry-standard/templates/**` |
 
-Scripts are `skills/goldberry-loop/scripts/<module>.mjs` (plain Node ESM). Tests are `skills/goldberry-loop/tests/{core,browser,diff,eye,frame,skills}.mjs`, run by `scripts/selftest.mjs`; put a module's tests in the file of its lane.
+Scripts are `skills/goldberry-loop/scripts/<module>.mjs` (plain Node ESM). Tests are `skills/goldberry-loop/tests/{core,browser,diff,eye,frame,doctor,skills}.mjs`, run by `scripts/selftest.mjs`; put a module's tests in the file of its lane.
 
 ## Rules
 

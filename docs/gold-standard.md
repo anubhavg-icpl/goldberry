@@ -40,9 +40,15 @@ The design rules goldberry proposes live in [skills/goldberry-standard/reference
 ## How approval works
 
 1. `goldberry-discover` maps the app; the agent drafts `manifest.json`, `STANDARD.md` and `ACCEPTANCE.md`.
-2. A human reviews. A rule it cannot state unambiguously is marked needs-decision and blocks generation until answered (P5).
+2. A human reviews. A rule it cannot state unambiguously is marked needs-decision and blocks generation until answered (P5). Before the review, the agent drains the list with the [decision protocol](../skills/goldberry-standard/references/decision-protocol.md): facts it looks up itself, decisions it asks in numbered rounds with a recommended answer and a named decider.
 3. The human commits the gold files and protects them in review settings. From then on `guard.gold-and-app-mixed` rejects any change that edits app code and gold files together (`settings.protected` lists them).
 4. To change the standard later, the agent proposes; the human applies.
+
+## Tracing inside the standard
+
+- `ACCEPTANCE.md`: an example may carry `- Depends: AX-001, AX-002`; `goldberry-generate` takes examples in that order (every example whose dependencies pass is ready). A cycle or an unknown id is `trace.acceptance-dependency-cycle`.
+- `STANDARD.md`: a rule may carry `- Assumes: <statement> - checked by <AX id | property#name | Manual: why>`; a missing `checked by` is `trace.assumption-unchecked`. A decision that is hard to reverse gets one line under `## Decisions` with the rejected alternative.
+- Turning a slop rule off is an object with a reason: `slop.rules: { "slop.glow": { "severity": "off", "reason": "...", "by": "...", "review": "YYYY-MM" } }`. A bare string is `trace.override-without-reason`.
 
 ## Frozen pages
 

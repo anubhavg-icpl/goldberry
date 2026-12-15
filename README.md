@@ -6,7 +6,7 @@ AI agents write most UI now. They ship fast, call their own work "production-rea
 
 - **Any harness.** Claude Code, Codex CLI, Pi, Cursor, Gemini CLI, GitHub Copilot, OpenCode, Cline and Windsurf: the skills are plain directories.
 - **Nothing to build.** No npm package, no config file of ours, no dependencies in your project. Node >= 20 and agent-browser run the scripts.
-- **Deterministic.** AI-slop rules, OpenAPI diffs, trace coverage, guard checks, accessibility, tests and property-based tests decide the verdict. Vision models only flag; they never pass anything.
+- **Deterministic.** AI-slop rules, OpenAPI diffs, trace coverage, guard checks, fixer conduct (the added lines of the change set), accessibility, tests and property-based tests decide the verdict. Vision models only flag; they never pass anything.
 - **One number.** The **Karat score**: 24K means everything passed.
 
 ## The standard in simple words
@@ -64,7 +64,7 @@ Ask your agent: **"run goldberry-discover"**. It maps the app, writes acceptance
 
 ## Verified
 
-The pack was run end to end with agent-browser 0.45.0: `selftest: 6 file(s) passed`, and the example project scores `VERDICT: PASS karat=24` clean and `VERDICT: FIX karat=14` after its seeded regressions ([Try it on the example](#try-it-on-the-example)).
+The pack was run end to end with agent-browser 0.45.0: `selftest: 7 file(s) passed`, and the example project scores `VERDICT: PASS karat=24` clean and `VERDICT: FIX karat=14` after its seeded regressions (`Deducted 10 of 24 (new slop errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`) ([Try it on the example](#try-it-on-the-example)).
 
 ## Agents run in loops
 
@@ -125,19 +125,20 @@ Details: [docs/loop.md](docs/loop.md).
 
 ## Script reference
 
-All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/`), plain Node ESM with no dependencies. The first output line of every script run on its own is `run <id> -> gold/runs/<id>`; inside a frame only `frame.mjs` prints it and the stage scripts stay silent.
+All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/`), plain Node ESM with no dependencies. The first output line of every script run on its own is `run <id> -> gold/runs/<id>`; inside a frame only `frame.mjs` prints it and the stage scripts stay silent. `doctor.mjs` has no run and prints none, and ends with `doctor: <n> check(s), <m> failing`.
 
 | Script | Flags | Does |
 |---|---|---|
-| `frame.mjs` | `[--base REF] [--level quick\|standard\|full] [--experiments <flags\|all>] [--eye] [--skip check,diff,eye,report] [--reset] [--out PATH]` | The full frame in one run dir, ending with the `VERDICT:` line. |
-| `check.mjs` | `[--base REF] [--level …] [--only slop,openapi,trace,guard,a11y,tests,phase,bombadil] [--experiments …] [--fail-on error\|warn] [--reset-attempts]` | Static, accessibility and test checks. |
+| `frame.mjs` | `[--base REF] [--level quick\|standard\|full] [--experiments <flags\|all>] [--eye] [--skip check,diff,eye,report] [--reset] [--out PATH]` | The full frame in one run dir, ending with the `VERDICT:` line; an ENV-ERROR verdict also prints the `doctor.mjs` lines (same `--base` and `--eye`) after the stage lines. |
+| `doctor.mjs` | `[--base REF] [--eye] [--dry-run]` | One read-only "is this project worth driving" check (node, driver, manifest, app, app.ready, auth, base ref, vision with --eye): `<ok|FAIL> <check>: <detail>` per check, a `fix:` line per FAIL; never writes. |
+| `check.mjs` | `[--base REF] [--level …] [--only slop,openapi,trace,guard,fixer,a11y,tests,phase,bombadil] [--experiments …] [--fail-on error\|warn] [--reset-attempts] [--dry-run]` | Static, accessibility and test checks. |
 | `diff.mjs` | `[--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--experiments …]` | Baseline-vs-candidate visual and API diff, performance budgets. |
 | `eye.mjs` | `[--run ID] [--regions N] [--consensus] [--provider pi\|claude] [--dry-run]` | Vision review of changed regions. Never deducts. |
 | `report.mjs` | `[--run ID] [--format md\|json\|all] [--out PATH] [--dry-run]` | Close the run; write `report.md`, `report.json`, the Karat score and the Coverage table. |
 
 Every script also accepts `--help` (usage with examples) and `--dry-run`. Each ends with a machine-readable summary line: `check: <runId> karat=<k> errors=<n> warns=<n> parked=<n>`, `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>`, `eye: <runId> regions=<reviewed> findings=<n> unreviewed=<n> inconclusive=<n>[ confirmed=<n>][ deltas=<d>]`, `report: <runId> karat=<k> errors=<n> warns=<n> parked=<n>`. `a11y.mjs` is a stage run by `check.mjs`, not user-facing.
 
-Run as `node gold/scripts/<name>.mjs …`. **Levels.** `quick` = slop, openapi, trace, guard. `standard` (default) = quick + a11y, tests. `full` = standard + bombadil (+ phase when enabled).
+Run as `node gold/scripts/<name>.mjs …`. **Levels.** `quick` = slop, openapi, trace, guard, fixer. `standard` (default) = quick + a11y, tests. `full` = standard + bombadil (+ phase when enabled).
 
 Full reference with every flag, artifact and setting: [docs/scripts.md](docs/scripts.md).
 
@@ -152,6 +153,7 @@ Start at 24. Each deduction is capped per category. **24K = everything passed.**
 | OpenAPI breaking change | 2 each | 8 |
 | Tests failing | 4 | 4 |
 | Guard violation (P3) | 6 | 6 |
+| Fixer shortcut | 1 each | 4 |
 | Frozen-page pixel change or broken page | 1 each | 6 |
 | Experiment parity failed | 1 each | 4 |
 | phase new critical finding | 1 each | 4 |
@@ -167,7 +169,7 @@ Eye and perf never deduct. A report reads, for example: `Deducted 10 of 24 (new 
 | Layer | Judged by |
 |---|---|
 | Acceptance examples | Playwright tests compiled from the approved examples (the project's own runner) |
-| Standard rules | Compiled checks (`slop`, `a11y`, `trace`, `guard`) |
+| Standard rules | Compiled checks (`slop`, `a11y`, `trace`, `guard`, `fixer`) |
 | Components | Unit tests under `gold/unit/`, run by the project's own runner, enforced by `trace.component-without-unit-test` |
 | Pages | axe accessibility scan + visual diff + baseline diff |
 | Endpoints | API diff against the baseline OpenAPI document |
@@ -199,7 +201,7 @@ Declare experiments in `gold/manifest.json`:
 "perf": { "lcp": 2500, "cls": 0.1, "ttfb": 800, "fcp": 1800, "regressionRatio": 1.25 }
 ```
 
-`diff.mjs` measures each page per run and emits `perf.<metric>-budget` (over the budget) and `perf.<metric>-regressed` (worse than baseline by more than `regressionRatio`). Both are warn-only and appear in `diff.json` under `perf[]`.
+`diff.mjs` measures each page per run and emits `perf.<metric>-budget` (over the budget), `perf.<metric>-regressed` (worse than baseline by more than `regressionRatio`) and `perf.cls-interactive-moved` (a layout shift that moved a button, link, form control or anything with role=button or tabindex by at least 8 px, or with a shift value of at least 0.01; every shift is recorded with its sources in `perf.json`). All are warn-only and appear in `diff.json` under `perf[]`.
 
 ## What lives in `gold/`
 
@@ -229,7 +231,7 @@ Per run in `gold/runs/<id>/`: `check.json`, `a11y-result.json`, `diff.json`, `ey
 |---|---|---|
 | 0 | Pass | Move on; the loop state becomes `done`. |
 | 1 | Deterministic findings failed (veto) | Fix, then run again. Counts as a frame. |
-| 2 | Usage, manifest or environment error | Not an attempt. Fix the environment. |
+| 2 | Usage, manifest or environment error | Not an attempt. Fix the environment: read the doctor lines the frame printed, or run `node gold/scripts/doctor.mjs`. |
 | 3 | Parked: attempt cap reached | Stop and ask a human. Only `frame.mjs --reset` reopens the loop. |
 
 ## What makes it different
@@ -237,6 +239,8 @@ Per run in `gold/runs/<id>/`: `check.json`, `a11y-result.json`, `diff.json`, `ey
 - **Baseline-vs-candidate diff.** Screenshots and API responses are compared against the approved baseline, with an optional `--noise-mask` that captures the baseline twice and ignores regions that differ between the two captures.
 - **Vision review with a cross-check.** `eye` crops changed regions, reviews them with GLM vision through Pi, optionally adds a Claude consensus pass, and cross-checks every claim against the DOM. It can only flag.
 - **An AI-slop gate with rule ids.** Each sloppy pattern has an id, a positive and a negative test, and a fixed deduction. [Integrations](skills/goldberry-slop/references/integrations.md): Impeccable, unslop and ui-ux-pro-max.
+- **A conduct check on the fixer.** `check` scans the added lines of a diff for symptom fixes (`fix.symptom-pattern`), narrative comments (`fix.narrative-comment`) and deep nesting (`fix.deep-nesting`): a cast, a skipped test or an empty catch cannot close a finding.
+- **One command before anything runs.** `doctor.mjs` answers "is this instance worth driving?" (Node, browser driver, manifest, an app that is reachable and shows its `app.ready` text or selector, auth age, baseline) and exits 2 naming the first failing item and its fix.
 - **Property-based UI tests.** [Bombadil](https://antithesishq.github.io/bombadil/) generates interactions instead of fixed scripts, so edge cases are found instead of imagined.
 - **Agent-native browser.** One tool, [agent-browser](https://github.com/vercel-labs/agent-browser), for the agent's exploration and the scripts' checks; no browser framework of our own.
 - **A skill pack, zero dependencies.** Plain Markdown skills and plain Node scripts. Nothing to install in the project, nothing to keep up to date.
@@ -278,7 +282,7 @@ node gold/scripts/frame.mjs --reset          # VERDICT: PASS karat=24
 
 `regression.patch` touches only `public/**` and `api/**` and seeds five regressions; the frame reports them as `slop.vague-error`, `slop.placeholder-name`, `a11y.axe.button-name`, `diff.aria.name-loss`, `diff.page.frozen-changed`, `diff.api.field-removed`, `diff.page.horizontal-overflow` (plus warns such as `diff.page.dimension-change`). `frame.mjs --base $BASE --experiments nav` runs a11y and diff per variant of the `nav` experiment; `--eye` needs a vision provider. Details: `examples/northwind/README.md`.
 
-**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 6 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24`, `git apply regression.patch` then `VERDICT: FIX karat=14`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
+**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 7 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24` (0 errors, 2 warns: `perf.cls-interactive-moved`), `git apply regression.patch` then `VERDICT: FIX karat=14` with `Deducted 10 of 24 (new slop errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
 
 ## Pairs with
 
@@ -288,7 +292,7 @@ goldberry is the standard and the judge; these external tools are optional compl
 |---|---|---|---|
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | The only browser driver | all browser steps | `npm install -g agent-browser && agent-browser install` |
 | [Bombadil](https://antithesishq.github.io/bombadil/) | Property-based UI tests | `goldberry-check` (`full`) | `npm i -D @antithesishq/bombadil@0.8.1` |
-| [Impeccable](https://github.com/pbakaus/impeccable) | Deterministic design lint, 63 rules | `goldberry-slop` | `npx impeccable@4.13.14 detect <paths> --json` |
+| [Impeccable](https://github.com/pbakaus/impeccable) | Deterministic design lint, 63 rules (advisories never fail a run); four rules mirrored in `goldberry-slop` | `goldberry-slop` | `npx impeccable@4.13.16 detect <paths> --json` |
 | Hallmark | `sloplint` | `goldberry-slop` | `npx skills add nutlope/hallmark@04977e1 -g` |
 | unslop | Anti-slop patterns (CC-BY-4.0, linked not copied) | `goldberry-slop` | `npx skills add heydamir/unslop` |
 | Vercel web-design-guidelines | LLM design review | `goldberry-standard` | `npx skills add vercel-labs/agent-skills@18e8440 --skill web-design-guidelines -y` |
@@ -298,9 +302,15 @@ goldberry is the standard and the judge; these external tools are optional compl
 | Playwright | The project's own test runner for `gold/tests/` | `goldberry-generate` | `npm i -D @playwright/test@1.66.0` |
 | Pi + GLM vision | The default `eye` provider | `goldberry-eye` | `npm i -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0` |
 | oasdiff | Not called by the scripts; optional manual cross-check | `goldberry-diff` | `go install github.com/oasdiff/oasdiff@latest` |
-| ralph-loop, pstack, thermos, dyl-stack, cursor-team-kit (Cursor plugins) | Loop engine, review contracts, visual judge, slop lists | `goldberry-loop`, `-triage`, `-eye`, `-slop` | `/add-plugin <name>` |
+| create-verification-skill (cursor/plugins, MIT) | Generates a skill that drives the real app; goldberry took `doctor.mjs` and `app.ready` | `goldberry-discover` | `npx skills add cursor/plugins@4d99b0d --skill create-verification-skill -a codex -y` |
+| deslop (cursor-team-kit, MIT) | Code-slop review of a diff; goldberry took it as the `fixer` check | `goldberry-check` | `npx skills add cursor/plugins@4d99b0d --skill deslop -a codex -y` |
+| thermo-nuclear-code-quality-review (thermos, MIT) | Diff-scoped code and security review; goldberry took `diff.devex-config-touched` | `goldberry-triage` | `npx skills add cursor/plugins@4d99b0d --skill thermo-nuclear-code-quality-review -a codex -y` |
+| [grill-me](https://github.com/mattpocock/skills) (MIT) | Plan stress-test in rounds; goldberry took the decision protocol | `goldberry-standard` | `npx skills add mattpocock/skills@665a2d0 --skill grill-me -a codex -y` |
+| [interface-review](https://github.com/jakubkrehel/skills), `better-*` (MIT) | Change-scoped interface review; goldberry took four rules and the triage scope block | `goldberry-slop`, `goldberry-triage` | `npx skills add jakubkrehel/skills@f8457b0 --skill interface-review -a codex -y` |
+| [review-animations](https://github.com/emilkowalski/skills) (MIT) | Animation standards with numbers; goldberry took the easing, duration and `scale(0)` rules | `goldberry-slop` | `npx skills add emilkowalski/skills@8660ace --skill review-animations -a codex -y` |
+| ralph-loop, pstack, thermos, dyl-stack, cursor-team-kit (Cursor plugins) | Loop engine, review contracts, visual judge, code-slop review | `goldberry-loop`, `-triage`, `-eye`, `-check` | `/add-plugin <name>` |
 
-**Techniques adopted from** (all MIT, [cursor/plugins](https://github.com/cursor/plugins), rewritten in our own skills): ralph-loop (completion promise, iteration header), orchestrate (verifier handoff, failure modes), thermos (scope and priority rules), dyl-stack (review comment format, visual judge), pstack (Claim / Evidence / Reasoning, baseline anti-tamper), grok-voice (signature table), cli-for-agent (11 CLI rules, our scripts' acceptance checklist), vercel-labs/phase (motion rules, attributed source).
+**Techniques adopted from** (rewritten in our own skills; MIT unless noted): [cursor/plugins](https://github.com/cursor/plugins): ralph-loop (completion promise, iteration header), orchestrate (verifier handoff, failure modes), thermos (scope and priority rules, `diff.devex-config-touched`), dyl-stack (review comment format, visual judge), pstack (Claim / Evidence / Reasoning, baseline anti-tamper; `doctor.mjs` and `app.ready` from create-verification-skill), cursor-team-kit deslop (the `fixer` check), grok-voice (signature table), cli-for-agent (11 CLI rules, our scripts' acceptance checklist); [mattpocock/skills](https://github.com/mattpocock/skills): grill-me (decision protocol), improve-codebase-architecture (`Depends:` and `Assumes:` lines); [jakubkrehel/skills](https://github.com/jakubkrehel/skills): interface-review (triage scope block, a11y and copy rules); [emilkowalski/skills](https://github.com/emilkowalski/skills): review-animations and learn-taste (easing, duration and `scale(0)` rules; taste corrections become rules); [cloudflare/oxlint-config](https://github.com/cloudflare/oxlint-config) (Apache-2.0, mechanism only): reasoned rule overrides; [Impeccable](https://github.com/pbakaus/impeccable) (Apache-2.0, mechanism only): four slop rule mirrors; vercel-labs/phase (motion rules, attributed source).
 
 ## Install matrix
 

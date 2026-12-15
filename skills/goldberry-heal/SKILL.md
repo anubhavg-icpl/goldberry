@@ -16,8 +16,8 @@ Read goldberry's principles first.
 
 ## When to use
 
-- `node gold/scripts/check.mjs` (or `npx playwright test --config gold/playwright.config.ts`) fails in `gold/tests/**` with a locator-type failure.
-- Not when the failure is an assertion mismatch (regression, use `../goldberry-triage/SKILL.md`), when the app code must change (`../goldberry-check/SKILL.md`), or for visual diffs (`../goldberry-diff/SKILL.md`).
+- `node gold/scripts/check.mjs` (or `npx playwright test --config gold/playwright.config.ts`) fails in `gold/tests/**` and the failure class (Procedure step 2) is `doc drift` or `harness gap`.
+- Not when the class is `product gap` (a regression: pinned test first, then `../goldberry-triage/SKILL.md`), when the app code must change (`../goldberry-check/SKILL.md`), or for visual diffs (`../goldberry-diff/SKILL.md`).
 
 ## Inputs
 
@@ -38,12 +38,15 @@ Read goldberry's principles first.
 
 2. **Classify each failure** with the signatures in `references/heal-playbook.md`:
 
-   | Class | Signatures | Scope |
-   |---|---|---|
-   | Locator / selector drift | `strict mode violation`, `element is not visible`, `waiting for locator`, `ambiguous`, `changed accessible name`, iframe, dialog, `waiting for response`, `networkidle` | **in scope** |
-   | Assertion mismatch | `expect(received).toBe(expected)` with different values, snapshot mismatch on a non-frozen page | **out of scope**: a regression until a human says otherwise |
+   Every failure gets exactly one class:
 
-   Anything that mixes both (locator found, then value differs) is out of scope.
+   | Class | Signatures | Action |
+   |---|---|---|
+   | doc drift | a locator-type failure (`strict mode violation`, `element is not visible`, `waiting for locator`, `ambiguous`, `changed accessible name`, iframe, dialog, `waiting for response`, `networkidle`) after an app change the MR description says is intended | repair the gold file here, in a gold-only MR |
+   | harness gap | the test was wrong all along or depends on timing or order | repair here, in a gold-only MR |
+   | product gap | an assertion mismatch (`expect(received).toBe(expected)` with different values), a snapshot mismatch on a non-frozen page, an app change that is not intended, or a failure that mixes a found locator with a differing value | never touched here: pinned test first (P6), then `../goldberry-triage/SKILL.md` |
+
+   A failure is never two classes. Unsure whether the app change is intended is not a licence to pick doc drift: it is a question for the human (needs-decision).
 
 3. **Confirm the app change is intended.** Compare with the MR description. If the new selector/text/structure is the intended change, the test must follow; if the app change is not intended, the fix belongs in app code, not here.
 
@@ -102,15 +105,17 @@ Do not use Playwright's bundled agents (`npx playwright init-agents --loop=<agen
 - Never retry past exit code 3 or past 2 attempts per test (P4).
 - Never run `--update-snapshots` without human approval on a frozen page.
 - Never add waits to paper over a missing element: find why it is missing.
+- Never report a failure without its class and the evidence: a hit you did not check at its `file:line` in the test or the DOM is not reported.
 
 ## Output
 
 ```
-goldberry heal — <n> failures classified: <n> locator drift (repaired <n>), <n> assertion mismatch (regression, not touched)
+goldberry heal — <n> failures classified: <n> doc drift (repaired <n>), <n> harness gap (repaired <n>), <n> product gap (regression, not touched)
 Repaired: <test file> — <old locator> -> <new locator> — <signature>
 Handed to human: <test> — <failing locator> — <DOM excerpt (first 5 lines)> — attempts: <1: …, 2: …>
-Regressions (out of scope): <test> — <expected vs received>
+Regressions (product gap, out of scope): <test> — <expected vs received>
 Gold-only MR: <yes/no, link>
+Evidence: verified from source — <file:line per repaired locator> | needs a real phone — <what only a device can show, e.g. hover latched after tap>
 ```
 
 ## References

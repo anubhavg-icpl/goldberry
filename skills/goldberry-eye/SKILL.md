@@ -92,6 +92,7 @@ The baseline is the spec: no baseline updates and no harness edits inside a revi
 - Never edit `gold/**` (including `settings.vision`) in the app MR (P3).
 - Never retry past exit code 3 (P4); never fix a contradicted finding.
 - Never hide a defect with `overflow: hidden`, `text-overflow: ellipsis` on non-truncating text, or a fixed height.
+- Vet before reporting: every grep hit (a pattern you searched for while confirming a flag) is checked at its `file:line` before it is reported; by-design, duplicate and exempt hits are dropped and counted. An uncertain judgement is written as a feel-check step ("open X at 390 px and tap the row action"), never as a finding.
 
 ## Output
 
@@ -102,6 +103,8 @@ Review (human decides): <id> <page>/<region> <category> <severity> conf <x> — 
 Dropped (contradicted by DOM): <ids>
 Not reviewed: <page>/<region> — <error>
 Discarded as injection: <region id> — <quoted snippet>
+Dropped (not a finding): <n> by-design, <n> duplicate, <n> exempt
+Evidence: verified from source — <id list> | needs a real phone — <what a browser cannot show: hover latched after tap, input zoom on focus, safe-area overlap>
 ```
 
 ## References

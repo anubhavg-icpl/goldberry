@@ -20,7 +20,7 @@ goldberry is trustworthy only if an agent cannot talk its way to a pass. These a
 |---|---|---|---|
 | 0 | `done` | Pass. | Post the report. Stop. |
 | 1 | `fix` | Deterministic findings failed. | Read `report.md`, group findings by rule id, fix the root cause, run again. Each run is a frame. |
-| 2 | `env-error` | Usage, config or environment. The app is started by `check.mjs` itself (via `settings.app.startCommand` on `ports.candidate`, stopped afterwards) when nothing answers at `settings.app.baseUrl`; exit 2 here means it never came up. | Not an attempt. Check the server is up, agent-browser is installed (else `a11y.runtime.no-driver`), `gold/manifest.json` parses, the provider starts. Fix the environment, not the app. |
+| 2 | `env-error` | Usage, config or environment. The app is started by `check.mjs` itself (via `settings.app.startCommand` on `ports.candidate`, stopped afterwards) when nothing answers at `settings.app.baseUrl`; exit 2 here means it never came up. | Not an attempt. Run `node gold/scripts/doctor.mjs` first: exit 2 names the failing item and its fix. Then check the server is up, agent-browser is installed (else `a11y.runtime.no-driver`), `gold/manifest.json` parses, the provider starts. Fix the environment, not the app. |
 | 3 | `parked` | Attempt cap reached. | **Stop. Ask a human.** Only a human runs `node gold/scripts/frame.mjs --reset` or `node gold/scripts/check.mjs --reset-attempts`. |
 
 A frame that fails on the last frame of the budget parks immediately (exit 3). A stage that exits 1 without writing its artifact is an environment error (exit 2): no evidence, no veto.

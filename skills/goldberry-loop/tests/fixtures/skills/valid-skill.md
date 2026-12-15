@@ -6,4 +6,4 @@ license: MIT
 
 # valid-skill
 
-Positive fixture of `tests/skills.mjs`: everything an installed skill needs, plus one reference one level deep. Stored as `valid-skill.md` (never a SKILL.md, which an installer would ship as a skill); the test lays it out as `valid-skill/SKILL.md`.
+Positive fixture of `tests/skills.mjs`: everything an installed skill needs, plus one reference one level deep, `references/notes.md`, which this file names so it is no orphan. Stored as `valid-skill.md` (never a SKILL.md, which an installer would ship as a skill); the test lays it out as `valid-skill/SKILL.md`.

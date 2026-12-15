@@ -2,7 +2,7 @@
  * Copy rules: slop.placeholder-name, slop.lorem-ipsum, slop.vague-error, slop.generic-heading.
  * Each fires on text that reaches the UI (string literals, JSX/HTML text); comments are never flagged.
  */
-import { escapeRegExp } from "./util.mjs";
+import { escapeRegExp, matchesInUiText, uiTextSpans } from "./util.mjs";
 
 export const PLACEHOLDER_NAMES = [
   "John Doe",
@@ -98,6 +98,91 @@ export const genericHeading = {
     ctx.eachCodeLine((line, text) => {
       const m = re.exec(text);
       if (m) ctx.emit(line, `generic AI copy ("${m[1]}")`);
+    });
+  },
+};
+
+// `unlock` only in its marketing sense (`unlock unlimited …`): `Unlock record` names an action
+const BUZZWORDS = /(?<![\w$])(effortless(?:ly)?|unleash\w*|empower\w*|ever-evolving|seamless|unlock(?:ing|s)?\s+(?:unlimited|instant|next[- ]level|a new))(?![\w$])/gi;
+const genericPattern = () => new RegExp(`(?<![\\w])(${GENERIC_HEADINGS.map(loose).join("|")})`, "gi");
+
+/**
+ * Marketing buzzwords in text that reaches the UI — string literals, JSX/HTML text, quoted attribute values —
+ * (mechanism from pbakaus/impeccable, Apache-2.0). An identifier (`const unlock = useMutation(…)`), a class name
+ * or a CSS file is never copy; a hit that slop.generic-heading already reports is not repeated.
+ */
+export const buzzword = {
+  id: "slop.buzzword",
+  severity: "warn",
+  fix: 'write what the feature does for the user: "Exports run in about 2 minutes", not "Effortless exports"',
+  scan(ctx) {
+    if (ctx.kind === "css") return;
+    const covered = [...ctx.code.matchAll(genericPattern())].map((m) => [m.index, m.index + m[0].length]);
+    const reported = new Set();
+    for (const m of matchesInUiText(ctx.code, BUZZWORDS)) {
+      const line = ctx.lineOf(m.index);
+      if (!reported.has(line) && !covered.some(([from, to]) => m.index >= from && m.index < to)) {
+        reported.add(line);
+        ctx.emit(line, `buzzword ("${m[1]}")`);
+      }
+    }
+  },
+};
+
+/** The whole text of a link or button that names nothing: case-insensitive; `Ok`, `yes` count. */
+const VAGUE_LABEL = /^(?:click here|here|learn more|read more|ok|yes|no)$/i;
+/** Native `a`/`button`, or a component whose name ends in button/link/action (`<Button>`, `<IconButton>`, `<NavLink>`). */
+const isLabelTag = (name) => /^(?:a|button)$/.test(name) || /(?:button|link|action)$/i.test(name);
+const labelTags = (ctx) => [...new Set([...ctx.structure.matchAll(/<([A-Za-z][\w.]*)/g)].map((m) => m[1]))].filter(isLabelTag);
+/** The visible text between a tag and its close: expressions and nested tags dropped, `&nbsp;` read as a space, a trailing arrow or period dropped. */
+const labeltext = (text) =>
+  text
+    .replace(/\{[^}]*\}/g, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/[\s.→←↑↓›»▸]+$/, "")
+    .trim();
+
+// warn: QA's probes still print a false alarm on benign real code (`<Button variant="primary">OK</Button>`), so it cannot veto
+export const vagueLabel = {
+  id: "slop.vague-label",
+  severity: "warn",
+  fix: 'name the destination or the action: "Read the billing docs", "Save draft", "Delete project"',
+  scan(ctx) {
+    if (ctx.kind === "css") return;
+    for (const name of labelTags(ctx)) {
+      for (const tag of ctx.tags(escapeRegExp(name))) {
+        if (tag.selfClosing) continue;
+        const close = ctx.structure.indexOf(`</${name}>`, tag.end);
+        const text = labeltext(ctx.structure.slice(tag.end + 1, close === -1 ? tag.end : close));
+        if (VAGUE_LABEL.test(text)) ctx.emit(tag.line, `vague label "${text}"`);
+      }
+    }
+  },
+};
+
+export const areYouSure = {
+  id: "slop.are-you-sure",
+  severity: "error",
+  fix: 'name the action and the object: "Delete project Acme? This cannot be undone."',
+  scan(ctx) {
+    // a string, JSX/HTML text or attribute value that starts with the words (a sentence that merely contains them is copy)
+    for (const [from, to] of uiTextSpans(ctx.code)) {
+      if (/^\s*are you sure/i.test(ctx.code.slice(from, to))) ctx.emit(ctx.lineOf(from), '"Are you sure" confirmation');
+    }
+  },
+};
+
+const PLURAL = /\?\s*(["'])s\1\s*:\s*(["'])\2|\?\s*(["'])\3\s*:\s*(["'])s\4|(["'])s\5\s*\+|\+\s*(["'])s\6/;
+
+/** A hand-rolled plural (`${n} member${n === 1 ? "" : "s"}`) instead of Intl.PluralRules (from jakubkrehel/skills, MIT). */
+export const manualPlural = {
+  id: "slop.manual-plural",
+  severity: "warn",
+  fix: 'use Intl.PluralRules (or the i18n library\'s plural form): `new Intl.PluralRules("en").select(n)`',
+  scan(ctx) {
+    ctx.eachCodeLine((line, text) => {
+      if (PLURAL.test(text)) ctx.emit(line, "hand-rolled plural (? \"s\" : \"\")");
     });
   },
 };

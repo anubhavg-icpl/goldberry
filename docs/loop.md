@@ -87,6 +87,8 @@ stateDiagram-v2
 
 On Cursor, [ralph-loop](https://github.com/cursor/plugins) can drive the iteration instead of the agent reading the `VERDICT:` line itself: `/add-plugin ralph-loop`, then `Start a ralph loop: "<prompt>" --max-iterations N --completion-promise "GOLD COMPLETE"` with the goldberry-loop prompt as `<prompt>`. It is optional: its stop hook is Cursor-only. Whatever turns the crank, **`gold/loop.json` stays the source of truth**, because ralph's completion is self-declared and it has no stop-loss: an engine never writes the state, it only runs `frame.mjs` and reacts to its exit code, and the frame output, not the agent's word, gates the completion promise. A parked state stops every engine. A corrupt or unreadable state file stops the loop too; never loop on an unreadable state.
 
+An `env-error` (exit 2) starts with `node gold/scripts/doctor.mjs`: exit 2 names the failing item and its fix. Fix that, then rerun the frame.
+
 The loop's opening prompt uses the four-line overnight contract (from pstack): goal, "done means", permissions, escape hatch. Every re-prompt carries the header `[Goldberry loop iteration N. To complete: <condition>. Stop-loss: <remaining budget>.]`.
 
 ## Attempt accounting
@@ -128,6 +130,8 @@ Decide one: (a) accept as is, (b) change the standard, (c) run `frame.mjs --rese
 ```
 
 Never fix around a parked finding, never edit gold to make it pass, never reset the loop yourself.
+
+When the remaining fix needs a decision or a gold change, append a fix plan per finding (Problem with verbatim code and `file:line`, Target, Conventions to follow, Steps, Boundaries, Verification), the shape in [loop-protocol.md](../skills/goldberry-loop/references/loop-protocol.md). Whoever runs it stops and reports when a step no longer matches the code.
 
 ## Nightly, unattended
 

@@ -20,7 +20,7 @@ flowchart LR
 | Step | Skill | Script | Who decides |
 |---|---|---|---|
 | 1. Discover | `goldberry-discover` | `node gold/scripts/check.mjs --only trace` to validate the manifest | Agent writes `gold/manifest.json`; every page and endpoint cites a `file:line`. |
-| 2. Standard | `goldberry-standard` | none (its setup step copies `gold/` and `gold/scripts/` in) | **Human.** The agent proposes `STANDARD.md` and `ACCEPTANCE.md`; a human approves them once (P2). Ambiguous rules are marked needs-decision and block step 3 (P5). |
+| 2. Standard | `goldberry-standard` | `node gold/scripts/doctor.mjs`, then one `node gold/scripts/frame.mjs --level quick --base <ref>` to prove the scaffold (its setup step copies `gold/` and `gold/scripts/` in) | **Human.** The agent proposes `STANDARD.md` and `ACCEPTANCE.md`, drains needs-decision in numbered rounds (decision protocol), and a human approves them once (P2). Ambiguous rules are marked needs-decision and block step 3 (P5). |
 | 3. Generate | `goldberry-generate` | `node gold/scripts/check.mjs --only trace` | Scripts. Examples become tests under `gold/tests/`; an example without a test is `trace.acceptance-unautomated`. |
 | 4. Check | `goldberry-check` | `node gold/scripts/check.mjs` | Scripts. Exit 0/1/2/3. Starts the app itself if nothing answers at `settings.app.baseUrl`. |
 | 5. Diff | `goldberry-diff` | `node gold/scripts/diff.mjs` | Scripts. Baseline vs candidate, pages and API. |
@@ -57,7 +57,7 @@ git apply -R regression.patch && node gold/scripts/frame.mjs --reset     # PASS
 
 ## CI wiring
 
-`goldberry-standard` copies `skills/goldberry-standard/templates/ci/github-actions.yml` or `gitlab-ci.yml`. To wire goldberry into an existing pipeline by hand:
+`goldberry-standard` copies `skills/goldberry-standard/templates/ci/github-actions.yml` or `skills/goldberry-standard/templates/ci/gitlab-ci.yml`. To wire goldberry into an existing pipeline by hand:
 
 1. Prerequisites: Node >= 20 and `npm install -g agent-browser && agent-browser install --with-deps`. No `npm install` for goldberry.
 2. On every pull request: `node gold/scripts/frame.mjs --base "$BASE_SHA" --eye` and let the step fail on exit 1 or 3. Upload `gold/runs` as an artifact.

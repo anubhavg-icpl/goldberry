@@ -2,7 +2,7 @@
 
 Every script, flag, exit code, artifact and setting of goldberry. The scripts are plain Node ESM with no dependencies; the `goldberry-standard` skill copies them from `skills/goldberry-loop/scripts/` into a project as `gold/scripts/`. Run them as `node gold/scripts/<name>.mjs`. If this page and a script disagree, that is a bug: fix both.
 
-Every script run on its own prints `run <id> -> gold/runs/<id>` as its first line and writes its artifacts there; inside a frame only `frame.mjs` prints it and the stage scripts stay silent.
+Every script run on its own prints `run <id> -> gold/runs/<id>` as its first line and writes its artifacts there; inside a frame only `frame.mjs` prints it and the stage scripts stay silent. `doctor.mjs` is the exception: it has no run and writes nothing, and its last line is `doctor: <n> check(s), <m> failing`.
 
 ## Exit codes
 
@@ -17,7 +17,7 @@ Every script run on its own prints `run <id> -> gold/runs/<id>` as its first lin
 
 | Level | Checks |
 |---|---|
-| `quick` | slop, openapi, trace, guard |
+| `quick` | slop, openapi, trace, guard, fixer |
 | `standard` (default) | quick + a11y, tests |
 | `full` | standard + bombadil (+ phase when `settings.phase.enabled`) |
 
@@ -55,12 +55,20 @@ stage <name>: <exit> (<summary>)
 VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir>
 ```
 
-`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`. `eye.mjs --dry-run` and `report.mjs --dry-run` validate one run and print their plan with exit 0. The exit code is the frame's: 0 PASS, 1 FIX, 2 ENV-ERROR, 3 PARKED. A stage that exits 1 without writing its artifact is an environment error (exit 2). See [loop.md](loop.md).
+`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`. `eye.mjs --dry-run` and `report.mjs --dry-run` validate one run and print their plan with exit 0. The exit code is the frame's: 0 PASS, 1 FIX, 2 ENV-ERROR, 3 PARKED. A stage that exits 1 without writing its artifact is an environment error (exit 2). A frame that ends in `VERDICT: ENV-ERROR` also runs `doctor.mjs` with the same `--base` and `--eye` and prints its lines on stderr after the stage lines and before the `loop ...` line; they never change the verdict. See [loop.md](loop.md).
+
+### `doctor.mjs`
+
+```
+node gold/scripts/doctor.mjs [--base REF] [--eye] [--dry-run]
+```
+
+One read-only answer to "is this project worth driving?", to run first whenever a run looks wrong (an ENV-ERROR frame runs it for you). No run dir, no artifact, nothing installed. One line per check on stderr, `<ok|FAIL> <check>: <detail>`, and a `fix: <what a human does>` line after every FAIL: `node` (>= 20), `driver` (settings.browser.binary, else $GOLDBERRY_AGENT_BROWSER, else agent-browser on PATH answers --version), `manifest` (parses, lists a page), `app` (answers at app.baseUrl + app.readyPath, any status, or app.startCommand is set), `ready` (only while the app answers: the page shows app.ready.text or matches app.ready.selector in the forms #id, .class, tag), `auth` (every roles[].storageState exists, younger than settings.auth.maxAgeDays when set), `base` (--base REF resolves to a commit; else main or origin/main exists, master alone fails), `vision` (only with --eye: the primary provider's binary exists). The last line (stdout) is `doctor: <n> check(s), <m> failing`; exit 0 when every check passes, 2 otherwise. `--dry-run` lists the checks and probes nothing.
 
 ### `check.mjs`
 
 ```
-node gold/scripts/check.mjs [--base REF] [--level quick|standard|full] [--only slop,openapi,trace,guard,a11y,tests,bombadil] [--experiments <flags|all>] [--fail-on error|warn] [--reset-attempts]
+node gold/scripts/check.mjs [--base REF] [--level quick|standard|full] [--only slop,openapi,trace,guard,fixer,a11y,tests,bombadil] [--experiments <flags|all>] [--fail-on error|warn] [--reset-attempts]
 ```
 
 | Flag | Effect |
@@ -87,7 +95,7 @@ Every script accepts `--help` (usage with examples) and `--dry-run`; an unknown 
 
 Writes `check.json` with `checks[]`, `findings[]`, `attempts[]` and `experiments[]`.
 
-Checks: `slop` (rule ids under `slop.*`), `openapi` (breaking changes), `trace` (`trace.acceptance-unautomated`, `trace.acceptance-no-automation`, `trace.standard-uncompiled`, `trace.needs-decision`, `trace.component-without-unit-test`), `guard` (P3: `guard.gold-and-app-mixed`, `guard.test-weakened`), `a11y` (axe-core injected into the page through agent-browser `eval`; serious and critical), `tests` (the project's own Playwright runner on `gold/tests/`, plus `tests.unitCommand`; a failure is `tests.unit-failed`), `bombadil` (property-based), `phase` (optional: vercel-labs/phase, a deterministic runtime-performance source scan; `node <phase skill>/scripts/scan.mjs --json --baseline phase-baseline.json --diff <ref> <paths>`, only new `critical` findings count; findings `phase.<signal>`; `phase.not-installed` carries the hint `npx skills add vercel-labs/phase --skill phase`; `phase.failed` when the scan crashes). Enable with `settings.phase.enabled` or `--only phase`.
+Checks: `slop` (rule ids under `slop.*`), `openapi` (breaking changes), `trace` (`trace.acceptance-unautomated`, `trace.acceptance-no-automation`, `trace.standard-uncompiled`, `trace.needs-decision`, `trace.component-without-unit-test`, `trace.override-without-reason`, `trace.acceptance-dependency-cycle`, `trace.assumption-unchecked`), `guard` (P3: `guard.gold-and-app-mixed`, `guard.test-weakened`; warn: `diff.devex-config-touched`), `fixer` (judges only the added (`+`) lines of the change set against `--base`: `fix.symptom-pattern` (error: a catch that is empty or only logs, `as any`, `@ts-ignore`, `eslint-disable` without a description, `.skip(`, `.fixme(`, `.only(`, `--update-snapshots`, `waitForTimeout(` in a test, `setTimeout(` or `sleep(` in a browser-runner test), `fix.defensive-fallback`, `fix.narrative-comment`, `fix.deep-nesting` (warn). Without `--base` it is skipped with a reason.), `a11y` (axe-core injected into the page through agent-browser `eval`; serious and critical), `tests` (the project's own Playwright runner on `gold/tests/`, plus `tests.unitCommand`; a failure is `tests.unit-failed`), `bombadil` (property-based), `phase` (optional: vercel-labs/phase, a deterministic runtime-performance source scan; `node <phase skill>/scripts/scan.mjs --json --baseline phase-baseline.json --diff <ref> <paths>`, only new `critical` findings count; findings `phase.<signal>`; `phase.not-installed` carries the hint `npx skills add vercel-labs/phase --skill phase`; `phase.failed` when the scan crashes). Enable with `settings.phase.enabled` or `--only phase`.
 
 ### `diff.mjs`
 
@@ -133,6 +141,8 @@ Closes the run: writes `report.json`, `report.md` (with the Karat score and the 
 
 ## Rule ids
 
+On exit 2 run `node gold/scripts/doctor.mjs`: exit 0 is ok, exit 2 names the failing item and its fix. The standard skill runs it, then one `frame.mjs --level quick --base <ref>`, to prove the scaffold; the loop runs it first in `env-error`.
+
 The scripts' `--help` is the source of truth; the human-readable version is [check-rules.md](../skills/goldberry-check/references/check-rules.md).
 
 | Prefix | Rule ids |
@@ -140,17 +150,20 @@ The scripts' `--help` is the source of truth; the human-readable version is [che
 | `slop.` | one id per rule in [slop-rules.md](../skills/goldberry-slop/references/slop-rules.md), plus `parse-error` for a file that cannot be parsed |
 | `a11y.` | `axe.<rule>` (for example `axe.button-name`, `axe.color-contrast`, `axe.label`), `icon-button-name`, `img-alt`, `outline-none`, `placeholder-as-label`, `positive-tabindex`, `no-axe`, `runtime.no-driver`, `runtime.unreachable`, `stage-crashed` |
 | `openapi.` | `path.removed`, `method.removed`, `param.removed`, `param.type-changed`, `param.became-required`, `param.added-required`, `param.enum-narrowed`, `request.field-removed`, `request.field.type-changed`, `request.field.became-required`, `request.field.enum-narrowed`, `response.field.removed`, `response.field.type-changed`, `response.field.enum-changed`, `response.removed`, `response.removed-non-2xx`, and the informational `path.added`, `method.added`, `param.added-optional`, `param.enum-extended`, `request.field.added`, `response.added`, `response.field.added`, `description.changed`, `ref-external` |
-| `trace.` | `acceptance-unautomated`, `acceptance-no-automation`, `component-without-unit-test`, `standard-uncompiled`, `needs-decision` |
+| `trace.` | `acceptance-unautomated`, `acceptance-no-automation`, `component-without-unit-test`, `standard-uncompiled`, `needs-decision`, `override-without-reason`, `acceptance-dependency-cycle`, `assumption-unchecked` |
 | `guard.` | `gold-and-app-mixed`, `test-weakened` |
+| `fix.` | `symptom-pattern`, `defensive-fallback`, `narrative-comment`, `deep-nesting` |
 | `tests.` | `playwright-failed`, `unit-failed`, `config-missing` |
 | `bombadil.` | `violations`, `failed`, `not-installed`, `unsupported-platform` |
 | `phase.` | `<signal>`, `not-installed`, `failed` |
-| `diff.page.` | `frozen-changed`, `regressed`, `visual-changed`, `pixel-changed`, `pixel-diff`, `changed`, `broken`, `horizontal-overflow`, `dimension-change` |
+| `diff.page.` | `frozen-changed`, `regressed`, `visual-changed`, `pixel-changed`, `pixel-diff`, `changed`, `broken`, `horizontal-overflow`, `clipped-content`, `dimension-change` |
 | `diff.aria.` | `name-loss`, `structure-changed` |
 | `diff.api.` | `field-removed`, `field-added`, `type-changed`, `value-changed`, `error-introduced`, `status-5xx`, `status-changed`, `unreachable`, `write-skipped` |
-| `diff.` | `no-baseline` |
+| `diff.` | `no-baseline`, `devex-config-touched` |
+| `diff.` | `devex-config-touched` |
 | `exp.` | `parity-failed`, `control-failed`, `variant-unreachable`, `delta` (review) |
-| `perf.` | `<metric>-budget`, `<metric>-regressed` (warn-only) |
+| `perf.` | `<metric>-budget`, `<metric>-regressed`, `cls-interactive-moved` (warn-only) |
+`diff.page.horizontal-overflow` (the document scrolls sideways) and `diff.page.clipped-content` (an element runs past the viewport edge while the document does not scroll, because an ancestor hides its overflow-x) name the element that forces the width: its selector, its text and how far its rect runs past the edge. Both are errors when new and warnings when the baseline had them.
 
 Known accessibility issues are fingerprints in `gold/baselines/a11y-known.json`: a matching fingerprint is reported as known, a new one as a finding.
 
@@ -177,7 +190,9 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 
 | Key | Meaning |
 |---|---|
-| `app.baseUrl`, `app.startCommand`, `app.installCommand`, `app.readyPath` | How to start and reach the app. |
+| `app.baseUrl`, `app.startCommand`, `app.installCommand`, `app.readyPath`, `app.readyTimeoutMs` | How to start and reach the app. |
+| `app.ready.text`, `app.ready.selector` | Optional: after app.readyPath answers, the served HTML must contain the text and match the selector (#id, .class or tag) within app.readyTimeoutMs, else the diff stops with an environment error naming what never showed. Without them an HTTP answer is enough. |
+| `capture.breakpoints` | Widths whose both sides diff also captures: each width b adds viewports b-1 and b (bp-<width>), as tall as the configured viewport nearest in width. Default []. |
 | `baseline.ref`, `baseline.worktreeDir` | The git ref the baseline is built from and where its worktree lives. |
 | `browser.binary` | The agent-browser binary (default `agent-browser`). `GOLDBERRY_AGENT_BROWSER` overrides it. |
 | `capture.viewports`, `capture.themes`, `capture.pixelThreshold`, `capture.minRegionArea` | What `diff` captures and how much change counts. |

@@ -43,6 +43,8 @@ Expected last line: `VERDICT: PASS karat=24 run=<project>/gold/runs/<runId>`. ch
 a11y/axe), diff (screenshots, ARIA, the three APIs against a worktree of `$BASE`) and report all
 run; nothing is left listening afterwards.
 
+The clean tree passes at 24K and still shows two `perf.cls-interactive-moved` warnings at mobile width: the dashboard section and the alerts filter form move 37 to 39 px after paint. They are real layout shifts in the example app and stay in as a live demonstration of the rule.
+
 ### 2. Five seeded regressions fail with their rule ids
 
 ```sh
@@ -50,7 +52,8 @@ git apply regression.patch
 node gold/scripts/frame.mjs --base $BASE
 ```
 
-Expected: `VERDICT: FIX karat=14` (exit 1). The patch touches only `public/**` and `api/**`
+Expected: `VERDICT: FIX karat=14` (exit 1); `report.md` opens with `Deducted 10 of 24 (new slop
+errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`. The patch touches only `public/**` and `api/**`
 (guard rejects a change that mixes app code with gold files):
 
 | Seeded regression | Files | Rule ids reported |
@@ -96,18 +99,19 @@ Frame output (stderr) is one line per stage plus the result line of each script,
 the patched tree:
 
 ```
-[goldberry loop lp-20261214-202202-7c2e3d95 frame 1/3. To finish: VERDICT: PASS from the script, never self-declared.]
-loop lp-20261214-202202-7c2e3d95 frame 1/3 state=idle
-run 20261214-202202-a9e2 -> gold/runs/20261214-202202-a9e2
-check: 20261214-202202-a9e2 karat=17 errors=7 warns=0 parked=0
+[goldberry loop lp-20261215-090448-a67c52b2 frame 1/3. To finish: VERDICT: PASS from the script, never self-declared.]
+loop lp-20261215-090448-a67c52b2 frame 1/3 state=idle
+run 20261215-090448-631c -> gold/runs/20261215-090448-631c
+a11y: 20261215-090448-631c pages=12 violations=5 errors=5 warns=0
+check: 20261215-090448-631c karat=17 errors=7 warns=0 parked=0
 stage check: 1 (7 errors)
-diff: 20261214-202202-a9e2 pages=15 changed=11 broken=0 errors=9 warns=4 parked=0
-stage diff: 1 (9 errors, 4 warnings, 13 infos)
+diff: 20261215-090448-631c pages=15 changed=11 broken=0 errors=9 warns=6 parked=0
+stage diff: 1 (9 errors, 6 warnings, 13 infos)
 stage eye: not run (--eye not given)
-report: 20261214-202202-a9e2 karat=14 errors=16 warns=4 parked=0
+report: 20261215-090448-631c karat=14 errors=16 warns=4 parked=0
 stage report: 1 (karat 14/24)
-loop lp-20261214-202202-7c2e3d95 state=fix: fix the findings in <project>/gold/runs/20261214-202202-a9e2/report.md, then run again (frame 2/3)
-VERDICT: FIX karat=14 run=<project>/gold/runs/20261214-202202-a9e2
+loop lp-20261215-090448-a67c52b2 state=fix: fix the findings in <project>/gold/runs/20261215-090448-631c/report.md, then run again (frame 2/3)
+VERDICT: FIX karat=14 run=<project>/gold/runs/20261215-090448-631c
 ```
 
 `gold/loop.json` holds the loop state (`idle|fix|env-error|parked|done`, frame count, history);

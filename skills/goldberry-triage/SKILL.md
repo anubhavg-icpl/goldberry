@@ -53,6 +53,10 @@ Read goldberry's principles first.
 
    Anything you cannot classify with confidence goes to Needs review, with its crop or finding id.
 
+   Answer three questions on every change, each with a `file:line`, or drop the point: Does it change how a developer installs, starts or configures the app (env names, ports, required scripts)? Does it render or gate a feature outside its flag (every `experiments[].flag` in the manifest)? Does a finding depend on code you have not read? The last is not a finding until you read it; never write "if the backend handles it".
+
+   Check the scope first (`git diff --stat <base-ref>...HEAD`, plus uncommitted): when it is empty the comment is `no change to review`; never review the last commit instead.
+
 4. **Apply P6 before any fix:** each regression first becomes a pinned failing test in `gold/tests`, in a **separate gold-only MR** reviewed by the standard owner. Link that MR in the Regressions table. No fix is written before it exists.
 
 5. **Write the comment** with the template below. Cite finding ids, keep it under 40 lines, and never write "approved" for your own change (P1, P2). Rules for the comment:
@@ -70,15 +74,15 @@ Read goldberry's principles first.
 
 ## Comment template
 
-Structure: Karat line with the verdict, Coverage table, Regressions (id, rule, file/page, fix), Experiment parity, Slop, Needs review (with crop paths), Performance, Skipped, Parked, Not verified.
-
 ```
 🟢/🟡/🔴 goldberry — <Karat> — verdict: approvable | blocked
 Run `<id>` · base `<ref>` · level standard
+base <sha> · head <sha> · <n> commits · <n> files in scope (<excluded> excluded) · surfaces expanded: <list>; not expanded: <n>
 
 **Regressions** (fix before merge)
-| id | rule | file / page | fix |
-|---|---|---|---|
+| id | rule | severity | file / page | status | fix |
+|---|---|---|---|---|---|
+| <id> | <rule> | <error | warn> | <file or page> | <introduced | regression> | <fix> |
 
 **Slop** (new)
 | id | rule | file:line | replacement |
@@ -96,6 +100,10 @@ Run `<id>` · base `<ref>` · level standard
 **Not verified**: <unreviewed regions, write-skipped endpoints, checks not run, provider errors>
 ```
 Omit a table header when the bucket is empty, or write "none".
+Rules for the block:
+- `status` is `introduced` (new in this change) or `regression` (something previously correct got weaker); `a11y.removed-signal` and every `diff.*` finding default to `regression`.
+- When the diff touches a shared component, list its consumer pages from the manifest under `surfaces expanded` and the count you did not expand under Not verified.
+- An empty diff against the base is `no change to review`; never review the last commit instead.
 Add the **Coverage** table right after the verdict line, and fill "Not verified" with the "not covered" list:
 ```
 **Coverage**

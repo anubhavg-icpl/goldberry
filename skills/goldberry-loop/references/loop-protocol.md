@@ -96,6 +96,24 @@ question: <the decision needed: change the standard? accept as known issue? rese
 
 Append to the handoff a symptom -> signature -> fix table with one row per confirmed fix (`date · symptom · signature · fix · file(s)`), and classify a frame that could not run as `cap-hit | oom | network-drop | tool-error | unknown` with what was retried.
 
+## Fix plan for the human (appended to a parked handoff)
+
+When the remaining fix needs a decision or a gold change, append a plan the next agent or a human can run without reconstructing the context. One block per finding:
+
+```
+## Fix plan: <finding id> <rule>
+Problem: <the current code, verbatim> (<file:line>)
+Target: <the exact end state, in one or two sentences>
+Conventions to follow: <one exemplar in the repo that already does it right, file:line>
+Steps:
+  1. <one change>
+  2. <one change>
+Boundaries: if a step no longer matches the code, stop and report instead of improvising.
+Verification: `node gold/scripts/check.mjs --only <stage>` — look at <what> — done when <observable condition>.
+```
+
+Steps say what to change, never "make it pass". A plan that needs a gold file says so under Boundaries and names the human who applies it.
+
 ## Worked example: a 3-frame loop ending parked
 
 Frame 1 — `node gold/scripts/frame.mjs --base main`

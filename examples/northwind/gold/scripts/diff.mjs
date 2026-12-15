@@ -12,13 +12,22 @@
  * and endpoints of both, once for the control and once per experiment variant ->
  * compare -> diff.json. Everything spawned or created is released in a finally.
  *
+ * Viewports: every settings.capture.viewports entry, plus the two sides of each
+ * width b in settings.capture.breakpoints (b-1 and b; see captureViewports), so a
+ * layout is captured at the last pixel before a breakpoint and the first after it.
+ *
  * Deterministic veto (P1): pass/fail comes from these rules, never from a model.
  *   error  diff.page.broken, diff.page.frozen-changed, diff.aria.name-loss,
  *          diff.api.field-removed / type-changed / status-5xx / error-introduced / unreachable,
- *          diff.page.horizontal-overflow (when new)
- *   warn   diff.page.dimension-change, diff.page.horizontal-overflow (pre-existing), perf.*
+ *          diff.page.horizontal-overflow (when new), diff.page.clipped-content (when new)
+ *   warn   diff.page.dimension-change, diff.page.horizontal-overflow (pre-existing),
+ *          diff.page.clipped-content (pre-existing), perf.*
  *   info   diff.page.changed, diff.aria.structure-changed, diff.api.field-added /
  *          value-changed / status-changed / write-skipped, exp.delta, diff.no-baseline
+ * diff.page.horizontal-overflow and diff.page.clipped-content name the element that
+ * forces the width (the deepest one past the viewport edge that overflows its own
+ * parent); clipped-content is for content past the edge that no scroll reaches
+ * because an ancestor hides its overflow-x while the document itself does not scroll.
  * Exit codes: 0 pass, 1 findings failed, 2 usage/config/environment, 3 parked.
  */
 import { createHash } from "node:crypto";
@@ -144,7 +153,8 @@ function dryRunReport(root, manifest, values) {
   const variants = variantsFor(resolveExperiments(values.experiments, manifest.experiments));
   const selection = selectionOf(manifest, values);
   const roles = ["anonymous", ...manifest.roles.map((r) => r.id)];
-  const { viewports, themes } = settings.capture;
+  const viewports = captureViewports(settings);
+  const { themes } = settings.capture;
   const captures = (pages) =>
     pages.reduce((n, page) => n + viewports.length * themes.length * roles.length * (1 + (page.states?.length ?? 0)), 0);
   const calls = selection.endpoints.length * roles.length;
@@ -179,6 +189,10 @@ function dryRunReport(root, manifest, values) {
         `${experiment.header ? `, header ${experiment.header}` : ""}, env GOLDBERRY_VARIANT=${experiment.flag}:${variant},` +
         ` artifact suffix "${suffix}"`,
     );
+  }
+  const edges = viewports.filter((v) => v.breakpoint !== undefined);
+  if (edges.length > 0) {
+    lines.push(`  breakpoints: ${[...new Set(edges.map((v) => v.breakpoint))].join(", ")} -> ${edges.map((v) => `${v.name} (${v.width}x${v.height})`).join(", ")}`);
   }
   if (values["noise-mask"] === true) lines.push(`  --noise-mask: the baseline pages are captured a second time (${captures(selection.pages)} more)`);
   return lines.join("\n");
@@ -396,11 +410,35 @@ function rolesOf(root, manifest) {
   return roles;
 }
 
+/**
+ * The viewports of a capture: settings.capture.viewports plus, for every width b in
+ * settings.capture.breakpoints, bp-(b-1) and bp-b: the last pixel before the breakpoint
+ * and the first after it, each as tall as the configured viewport nearest in width. A
+ * width that is already captured (a configured viewport, or an edge named twice) is
+ * not repeated. The added ones follow the configured ones; `breakpoint` on an added
+ * one names the width it came from.
+ */
+export function captureViewports(settings) {
+  const { viewports, breakpoints } = settings.capture;
+  const out = [...viewports];
+  if (viewports.length === 0) return out;
+  const widths = new Set(viewports.map((v) => v.width));
+  for (const breakpoint of [...new Set(breakpoints ?? [])].sort((a, b) => a - b)) {
+    const nearest = viewports.reduce((best, v) => (Math.abs(v.width - breakpoint) < Math.abs(best.width - breakpoint) ? v : best));
+    for (const width of [breakpoint - 1, breakpoint]) {
+      if (width < 1 || widths.has(width)) continue;
+      widths.add(width);
+      out.push({ name: `bp-${width}`, width, height: nearest.height, breakpoint });
+    }
+  }
+  return out;
+}
+
 /** Every page x viewport x theme x role x state combination of a selection. */
 function pageCombos(selection, settings, roles) {
   const combos = [];
   for (const page of selection.pages) {
-    for (const viewport of settings.capture.viewports) {
+    for (const viewport of captureViewports(settings)) {
       for (const theme of settings.capture.themes) {
         for (const role of roles) {
           for (const state of [null, ...(page.states ?? [])]) combos.push({ page, viewport, theme, role, state });
@@ -532,6 +570,8 @@ async function capturePage({ ab, ctx, url, outDir, combo, variant, perf }) {
     height: null,
     clientWidth: null,
     overflow: null,
+    clipped: null,
+    offenders: null,
     files: { png: null, annotated: null, aria: null, elements: null, perf: null },
   };
   try {
@@ -562,6 +602,8 @@ async function capturePage({ ab, ctx, url, outDir, combo, variant, perf }) {
       record.height = info.height;
       record.clientWidth = info.clientWidth;
       record.overflow = info.overflow;
+      record.clipped = info.clipped;
+      record.offenders = info.offenders;
       record.errors = await ab.consoleErrors();
       if (nav.status >= 500 || record.errors.length > 0) record.status = "broken";
 
@@ -733,7 +775,10 @@ function snapToElements(regions) {
 
 /**
  * Runs inside the page (serialised with toString(), so it may not close over anything):
- * the contract's elements index plus the document dimensions and the overflow flag.
+ * the contract's elements index, the document dimensions, the overflow flag, the
+ * elements that force the page wider than the viewport (offenders) and the clipped flag
+ * (an offender no scroll reaches: an ancestor hides its overflow-x and the document
+ * itself does not scroll).
  */
 function indexElements() {
   const SELECTOR = "a, button, input, select, textarea, [role], h1, h2, h3, h4, h5, h6, img, label, table, [data-testid]";
@@ -846,12 +891,68 @@ function indexElements() {
       broken: el.localName === "img" && el.complete && el.naturalWidth === 0,
     });
   }
+
+  // Offenders: the elements that force the page wider than the viewport. A hit is a visible
+  // element whose rect runs past the left or right viewport edge. One that lies inside its
+  // parent's box is only stretched by what contains it (a table cell, a slide), and a hit
+  // that contains a deeper one is that element's container: both are dropped, so the deepest
+  // element that overflows its own parent is the one named.
+  const overflow = doc.scrollWidth > doc.clientWidth + 1;
+  const all = Array.from(document.body ? document.body.querySelectorAll("*") : []);
+  const fixed = new Set(all.filter((el) => getComputedStyle(el).position === "fixed"));
+  const inFixedLayer = (el) => {
+    for (let cur = el; cur && cur !== document.body; cur = cur.parentElement) if (fixed.has(cur)) return true;
+    return false;
+  };
+  // The nearest ancestor (up to body) that clips or scrolls its content, with what it does on each axis
+  const clipperOf = (el) => {
+    for (let cur = el.parentElement; cur && cur !== doc; cur = cur.parentElement) {
+      const style = getComputedStyle(cur);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      return { selector: selectorFor(cur), tag: cur.localName, overflowX: style.overflowX, overflowY: style.overflowY };
+    }
+    return null;
+  };
+  const hidesX = (clipper) => clipper !== null && ["hidden", "clip"].includes(clipper.overflowX) && !["hidden", "clip"].includes(clipper.overflowY);
+  // the text an offender is named by (as rendered, so table cells keep their spaces), cut at a word boundary with an ellipsis
+  const brief = (el) => {
+    const full = clean(el.innerText);
+    return full.length <= 80 ? full : `${full.slice(0, 80).replace(/\S+$/, "").trimEnd()}…`;
+  };
+  const hits = [];
+  for (const el of all) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const rightPast = rect.right - doc.clientWidth;
+    if (rightPast <= 1 && rect.left >= -1) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden" || style.opacity === "0" || inFixedLayer(el)) continue;
+    const box = el.parentElement ? el.parentElement.getBoundingClientRect() : null;
+    if (box && rect.right <= box.right + 1 && rect.left >= box.left - 1) continue;
+    hits.push({ el, rect, past: rightPast > 1 ? rightPast : -rect.left });
+  }
+  const offenders = hits
+    .filter((hit) => !hits.some((other) => other !== hit && hit.el.contains(other.el)))
+    .map(({ el, rect, past }) => {
+      const clipper = clipperOf(el);
+      return {
+        selector: selectorFor(el),
+        tag: el.localName,
+        text: brief(el),
+        rect: { x: Math.round(rect.x + scrollX), y: Math.round(rect.y + scrollY), width: Math.round(rect.width), height: Math.round(rect.height) },
+        past: Math.round(past),
+        clipper,
+        clipped: !overflow && hidesX(clipper),
+      };
+    });
   return {
     elements,
     width: doc.scrollWidth,
     height: doc.scrollHeight,
     clientWidth: doc.clientWidth,
-    overflow: doc.scrollWidth > doc.clientWidth + 1,
+    overflow,
+    clipped: offenders.some((o) => o.clipped),
+    offenders,
   };
 }
 
@@ -882,6 +983,30 @@ function summaryRow(row) {
 
 const dims = (c) => (c && c.width !== null ? { width: c.width, height: c.height } : null);
 const percent = (ratio) => `${(ratio * 100).toFixed(ratio * 100 < 0.1 ? 2 : 1)}%`;
+
+/** `body > main:nth-child(2) > div:nth-child(2) "Team $12 per seat.": right edge 440px, 50px past the 390px viewport`. */
+function describeOffender(o, clientWidth) {
+  const label = `${o.selector}${o.text ? ` "${o.text}"` : ""}`;
+  return o.past >= 0
+    ? `${label}: right edge ${o.rect.x + o.rect.width}px, ${o.past}px past the ${clientWidth}px viewport`
+    : `${label}: left edge ${o.rect.x}px, ${o.past}px past the left side of the viewport`;
+}
+
+/** Up to three offenders of a capture in document order, each with its rect past the edge; "" when there are none. */
+function offenderList(c) {
+  const offenders = c.offenders ?? [];
+  if (offenders.length === 0) return "";
+  return `: ${offenders.slice(0, 3).map((o) => describeOffender(o, c.clientWidth)).join("; ")}${offenders.length > 3 ? `; and ${offenders.length - 3} more` : ""}`;
+}
+
+/** The clipped offenders of a capture with the ancestor that hides them, for the clipped-content message. */
+function clippedList(c) {
+  return (c.offenders ?? [])
+    .filter((o) => o.clipped)
+    .slice(0, 3)
+    .map((o) => `${describeOffender(o, c.clientWidth)}, hidden by ${o.clipper.selector} (overflow-x: ${o.clipper.overflowX})`)
+    .join("; ");
+}
 
 function describeErrors(c) {
   const parts = [];
@@ -920,6 +1045,8 @@ function comparePages({ ctx, pass, variant, base, cand }) {
       pixelRatio: 0,
       dimensions: { baseline: dims(b), candidate: dims(c) },
       overflow: c.overflow,
+      clipped: c.clipped === true,
+      offenders: c.offenders ?? [],
       regions: [],
       noiseRegions: noise?.[pageKey(c)] ?? [],
       aria: { added: [], removed: [], nameLosses: [] },
@@ -951,13 +1078,25 @@ function comparePages({ ctx, pass, variant, base, cand }) {
       add("diff.no-baseline", "no baseline capture of this page to compare against", { severity: "info" });
       continue;
     }
-    // 3. responsive: wider than the viewport
+    // 3. responsive: wider than the viewport (the element that forces the width is named)
     if (c.overflow === true) {
       const isNew = b.overflow !== true;
-      add("diff.page.horizontal-overflow", `page is wider than the viewport (scrollWidth ${c.width} > clientWidth ${c.clientWidth})`, {
+      add("diff.page.horizontal-overflow", `page is wider than the viewport (scrollWidth ${c.width} > clientWidth ${c.clientWidth})${offenderList(c)}`, {
         severity: isNew ? "error" : "warn",
         isNew,
         fix: "Let the overflowing element shrink or wrap (min-width: 0, flex-wrap, max-width: 100%); never overflow-x: hidden on body.",
+      });
+    }
+    // 3b. cut off: content past the edge that no scroll reaches (an ancestor hides its
+    // overflow-x while the document itself does not scroll). The baseline capture holds the
+    // same measure; a capture from before it existed (clipped undefined) never makes it new.
+    if (c.clipped === true) {
+      const isNew = b.clipped === false;
+      const clippers = [...new Set((c.offenders ?? []).filter((o) => o.clipped).map((o) => o.clipper.selector))];
+      add("diff.page.clipped-content", `content is cut off at the viewport edge and cannot be scrolled to: ${clippedList(c)}`, {
+        severity: isNew ? "error" : "warn",
+        isNew,
+        fix: `Let the wide element shrink or wrap, or give it its own scroll container (a wrapper with overflow-x: auto); take overflow-x: hidden off ${clippers.join(", ")} so nothing is cut off.`,
       });
     }
     // 4. pixels and dimensions
@@ -1141,7 +1280,7 @@ function comparePerf({ ctx, pass, base, cand, perf }) {
     const candidate = readJson(path.join(pass.dir.candidate, c.files.perf));
     rows.push({ page: c.page, role: c.role, viewport: c.viewport, theme: c.theme, state: c.state, baseline, candidate });
     const row = pass.summary.find((r) => r.kind === "page" && r.id === newSummary("page", c).id);
-    for (const rule of perfRules(baseline, candidate, perf)) {
+    for (const rule of perfRules(baseline, candidate, perf, { page: c.page, viewport: c.viewport })) {
       const f = Object.assign(
         finding(rule.rule, `page ${c.page} ${captureName(c.viewport, c.theme, c.state, c.role)} perf`, rule.message, { page: c.page, severity: rule.severity }),
         comboOf(c),
