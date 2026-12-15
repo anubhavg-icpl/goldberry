@@ -123,7 +123,7 @@ Details: [docs/loop.md](docs/loop.md).
 
 ## Script reference
 
-All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/`), plain Node ESM with no dependencies. The first output line is always `run <id> -> gold/runs/<id>`.
+All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/`), plain Node ESM with no dependencies. The first output line of every script run on its own is `run <id> -> gold/runs/<id>`; inside a frame only `frame.mjs` prints it and the stage scripts stay silent.
 
 | Script | Flags | Does |
 |---|---|---|

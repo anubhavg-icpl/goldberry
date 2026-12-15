@@ -2,7 +2,7 @@
 
 Every script, flag, exit code, artifact and setting of goldberry. The scripts are plain Node ESM with no dependencies; the `goldberry-standard` skill copies them from `skills/goldberry-loop/scripts/` into a project as `gold/scripts/`. Run them as `node gold/scripts/<name>.mjs`. If this page and a script disagree, that is a bug: fix both.
 
-Every script prints `run <id> -> gold/runs/<id>` as its first line and writes its artifacts there.
+Every script run on its own prints `run <id> -> gold/runs/<id>` as its first line and writes its artifacts there; inside a frame only `frame.mjs` prints it and the stage scripts stay silent.
 
 ## Exit codes
 

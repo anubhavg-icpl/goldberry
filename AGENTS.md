@@ -49,7 +49,7 @@ The standard says UI is intuitive, responsive, production-ready and enterprise-g
 - Scripts are zero-dependency plain Node ESM. No TypeScript, no build step, ever.
 - No Playwright, Puppeteer or Selenium imports. The browser is driven only through agent-browser (Vercel Labs, Apache-2.0); axe-core is injected through `agent-browser eval`. A missing driver is exit 2 with `a11y.runtime.no-driver`.
 - Skills stay <= 250 lines; long material goes in `references/`.
-- The first output line of every script is `run <id> -> gold/runs/<id>`; the last line of every check script is a machine-readable summary.
+- The first output line of every script run on its own is `run <id> -> gold/runs/<id>`; inside a frame only `frame.mjs` prints it and the stage scripts stay silent. The last line of every check script is a machine-readable summary.
 - Every script accepts `--help` (with examples) and `--dry-run`; unknown options fail. This is the cli-for-agent checklist, the acceptance bar for every helper script.
 - Third-party integrations (Bombadil, Impeccable, Hallmark, phase, d3k, Pi) are detected and degrade; goldberry never installs them. Commands are verified in `docs/pairs-with.md`; do not add an unverified one.
 - Skills follow the Agent Skills spec: `name` equals the folder name, `[a-z0-9-]`, 1-64 chars; `description` 1-1024 chars without `<`/`>`; references one level deep.
