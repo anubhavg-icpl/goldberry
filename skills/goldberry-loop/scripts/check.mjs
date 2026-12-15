@@ -9,8 +9,10 @@
  * The fixer check judges only the `+` lines of the change set (skipped without --base); the guard
  * check also reports diff.devex-config-touched when the developer surface changed.
  * full = standard + bombadil (+ phase when settings.phase.enabled). --only overrides.
- * The a11y stage drives the candidate: the app already answering at app.baseUrl, else
- * app.startCommand on ports.candidate (started before a11y.mjs, stopped when check ends).
+ * The a11y stage drives the candidate: with app.startCommand set, the app check.mjs
+ * starts itself on ports.candidate (started before a11y.mjs, stopped when check ends;
+ * a port another process holds is an environment error, never a server goldberry did not
+ * start); with it null, the app already answering at app.baseUrl.
  * Exit codes: 0 pass, 1 deterministic findings failed, 2 usage/config/environment error,
  * 3 parked (a finding exceeded attempts.max — stop and ask a human).
  *
@@ -58,7 +60,7 @@ import { runTrace } from "./trace.mjs";
 import { devexTouched, runGuard } from "./guard.mjs";
 import { runTests, runTestExperiments } from "./tests-runner.mjs";
 import { quoteArgs, runBombadil } from "./bombadil.mjs";
-import { DiffEnvError, httpStatus, joinUrl, portOf, startApp } from "./serve.mjs";
+import { DiffEnvError, portOf, startApp } from "./serve.mjs";
 
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STATE_FILE = path.join("gold", "state.json");
@@ -97,6 +99,8 @@ function runSlop({ root, settings, base, failOn, rules }) {
   const env = { tailwindMajor: tailwindMajor(root) };
   const textOf = (file) => fs.readFileSync(path.join(root, file), "utf8");
   const lines = base ? changedLines(root, base, files) : null;
+  // the `+` lines of every changed file may replace a signal: a component moved to a new file carries its label there
+  const addedPool = lines ? [...lines.values()].flatMap((entry) => entry.added) : [];
   const findings = [];
   let isNewCount = 0;
   let movement = null;
@@ -111,9 +115,9 @@ function runSlop({ root, settings, base, failOn, rules }) {
       if (full.isNew) isNewCount += 1;
       findings.push(full);
     }
-    // a11y.removed-signal: a `-` line of a changed UI file dropped an accessibility signal with no `+` replacement
+    // a11y.removed-signal: a `-` line of a changed UI file dropped an accessibility signal with no `+` replacement in the change set
     if (lines) {
-      for (const hit of removedSignals(lines.get(file).removed, lines.get(file).added)) {
+      for (const hit of removedSignals(lines.get(file).removed, addedPool)) {
         findings.push(finding("a11y.removed-signal", `${file}:${hit.line}`, `${hit.message} in ${file}`, { source: "a11y", severity: "warn", file, line: hit.line, snippet: hit.snippet, fix: REMOVED_FIX }));
         isNewCount += 1;
       }
@@ -221,15 +225,16 @@ function normalizeFinding(raw, fallbackSource) {
  * GOLDBERRY_RUN_ID set and writes a11y-result.json into the run dir; its result is merged here.
  */
 /**
- * The candidate for the stage that drives the app: the app already answering at
- * app.baseUrl, else app.startCommand on ports.candidate (DiffEnvError when it never comes up).
- * Resolved once per ctx; main() stops it when the check ends.
+ * The candidate for the stage that drives the app: with app.startCommand set, the app
+ * check.mjs starts itself on ports.candidate (always: startApp refuses a port another
+ * process holds with a DiffEnvError, and the app is stopped when the check ends); with it
+ * null, the app already answering at app.baseUrl. Resolved once per ctx.
  */
 async function ensureApp(ctx) {
   ctx.app ??= (async () => {
     const { root, settings } = ctx;
     const { baseUrl, readyPath } = settings.app;
-    if (!settings.app.startCommand || (await httpStatus(joinUrl(baseUrl, readyPath))) !== null) return { stop: async () => {} };
+    if (!settings.app.startCommand) return { stop: async () => {} };
     const app = await startApp({
       command: settings.app.startCommand,
       port: portOf(baseUrl, settings.ports.candidate),
@@ -274,7 +279,7 @@ async function runA11yStage({ root, settings, run, base, experimentsValue, dryRu
     await candidate();
   } catch (err) {
     if (!(err instanceof DiffEnvError)) throw err;
-    const fix = "fix settings.app.startCommand (or start the app yourself at settings.app.baseUrl) and rerun";
+    const fix = "do what the message says (fix settings.app.startCommand; a port another process holds is named with that process) and rerun";
     log.warn(`a11y: ${err.message}`);
     return {
       id,

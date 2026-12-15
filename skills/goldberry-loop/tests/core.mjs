@@ -717,7 +717,7 @@ const POSITIVE = {
     20: ["slop.animated-layout"],
   },
 };
-/** Decided on the change set, not on one file: exercised by their own tests below. */
+/** Without a positive fixture file: raw-color needs a tokens file and parse-error a broken file (their own tests below); the two a11y change-set rules are decided on the change set. */
 const CHANGE_SET_RULES = ["slop.raw-color", "slop.parse-error", "a11y.reduced-motion-absent", "a11y.removed-signal"];
 
 await test("lint: every rule fires on the positive fixtures with file, line, severity, snippet and fix — and nothing else fires", () => {
@@ -747,7 +747,7 @@ await test("lint: a file with an unclosed quote or an unclosed tag is linted and
     `import { activeRules, lintText } from ${JSON.stringify(path.join(SCRIPTS, "lint", "index.mjs"))};`,
     'const settings = structuredClone(DEFAULT_SETTINGS);',
     'const rules = activeRules(settings);',
-    // a: the unclosed quote; b: a tag without its closing `>` (findings: none — an unfinished tag is not markup); c: <img> inside a regex literal
+    // a: the unclosed quote; b: a tag without its closing `>` (one finding: the unterminated tag, see the next test); c: <img> inside a regex literal
     'for (const [file, text] of [["a.html", \'<div class="oops">\\n<p>text</p>\\n<img alt="a" width="8" height="8">\\n\'], ["b.html", "<img src=\\"x\\n"], ["c.tsx", "export const A = () => <div title={/[}]<img>/.test(value)}>x</div>;\\n"]]) {',
     "  const n = lintText(text, file, settings, rules, null, {}).length;",
     "  console.log(file + ' ' + n);",
@@ -756,7 +756,43 @@ await test("lint: a file with an unclosed quote or an unclosed tag is linted and
   const run = spawnSync(process.execPath, [child], { encoding: "utf8", timeout: 15000 });
   assert.equal(run.signal, null, `lintText did not return on an unclosed tag (${run.signal})`);
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout, "a.html 0\nb.html 0\nc.tsx 0\n");
+  assert.equal(run.stdout, "a.html 0\nb.html 1\nc.tsx 0\n");
+});
+
+await test("slop.parse-error: a tag without its closing `>` is reported once per file, on the line of the `<` — never a comparison, a comment, a string, a regex literal or a CSS file", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const parseErrors = (file, text) => lintText(text, file, settings, rules).filter((f) => f.rule === "slop.parse-error");
+  const show = (file, text) => parseErrors(file, text).map((f) => `${f.line} [${f.severity}] ${f.message}`);
+  // an unclosed attribute quote hides the `>` of its tag (the 44-byte file that once never returned)
+  assert.deepEqual(show("a.html", '<div class="oops>\n<p>text</p>\n<img alt="a">\n'), ['1 [warn] tag without its closing ">" (unclosed attribute quote?): <div class="oops>']);
+  // a tag cut off at the end of the file
+  assert.deepEqual(show("b.html", '<img src="x\n'), ['1 [warn] tag without its closing ">" (unclosed attribute quote?): <img src="x']);
+  assert.deepEqual(show("c.tsx", 'export const A = () => (\n  <main>\n    <a\n      href="/docs"\n      title="broken\n'), ['3 [warn] tag without its closing ">" (unclosed attribute quote?): <a']);
+  assert.equal(parseErrors("b.html", '<img src="x\n')[0].fix, rules.find((rule) => rule.id === "slop.parse-error").fix);
+  // not a tag: a comparison in a script (spaced, or glued to its operand with no `>` left in the file), a comment, a string, a regex literal, a CSS file
+  for (const [file, text] of [
+    ["ok.html", "<main>\n  <p>Fine</p>\n  <script>\n    if (a < b) { go(); }\n    if (a<b) { stop(); }\n  </script>\n</main>\n"],
+    ["glued.tsx", "export const under = (i, n) => i<n;\n"],
+    ["comment.tsx", '{/* <div class="oops> */}\n// <img src="x\nexport const X = 1;\n'],
+    ["comment.html", "<!-- <img src=\"x -->\n<p>ok</p>\n"],
+    ["string.tsx", "const html = '<img src=\"x';\nexport default html;\n"],
+    ["regex.tsx", 'export const A = () => <div title={/[}]<img>/.test(value)}>x</div>;\n'],
+    ["kind.css", '.a::before { content: "<div class=\\"oops>"; }\n'],
+  ]) {
+    assert.deepEqual(parseErrors(file, text), [], `${file}: ${text.slice(0, 50)}`);
+  }
+  // a backslash escapes a quote in JSX/TSX only: in an HTML, Vue or Svelte template `data-path="C:\"` is a closed value
+  assert.deepEqual(parseErrors("a.html", '<img data-path="C:\\" alt="a">\n'), []);
+  assert.deepEqual(parseErrors("a.svelte", '<img data-path="C:\\" alt="a">\n'), []);
+  assert.deepEqual(show("a.tsx", '<img data-path="C:\\" alt="a">\n'), ['1 [warn] tag without its closing ">" (unclosed attribute quote?): <img data-path="C:\\" alt="a">']);
+  // a file that is not UTF-8 is the same rule, with the severity the manifest gives it (none when it is off)
+  const root = tmpDir();
+  write(root, "broken.css", Buffer.from([0x2e, 0x61, 0x20, 0x7b, 0xff, 0xfe, 0x7d]));
+  settings.slop.rules = { "slop.parse-error": "error" };
+  assert.equal(lintFile(root, "broken.css", settings, activeRules(settings)).findings[0].severity, "error");
+  settings.slop.rules = { "parse-error": "off" };
+  assert.deepEqual(lintFile(root, "broken.css", settings, activeRules(settings)), { findings: [], linted: true });
 });
 
 await test("lint: the negative fixtures produce no finding; parse-error for non-UTF-8; test and story files are not linted", () => {
@@ -859,6 +895,25 @@ await test("lint: QA samples — benign real code fires no error rule (and none 
     ["a11y.img-alt", "b.svelte", `<img {alt} src={src} width="8" height="8" />\n`],
     ["slop.glow", "ring.css", `.key.is-active::before { box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px color-mix(in oklch, var(--patina) 60%, transparent); }\n#a { box-shadow: 0 0 1px black; }\n`],
     ["slop.default-gradient", "stripe.css", `.a { background: repeating-linear-gradient(45deg, #38bdf8 0 8px, #0284c7 8px 16px); }\n`],
+    // the QA fixes, each with what must not fire
+    ["slop.manual-plural", "C.tsx", `const key = prefix + "s";\nexport const X = key;\n`],
+    ["a11y.input-font-under-16", "p.css", `.form textarea::placeholder { font-size: 14px; }\n`],
+    ["a11y.input-font-under-16", "q.css", `@media (pointer: coarse) {\n  .form textarea { font-size: 16px; }\n}\n.form textarea { font-size: 14px; }\n`],
+    ["slop.animated-layout", "k.css", `@keyframes fade { from { opacity: 0; max-height: 0; } to { opacity: 1; max-height: 100%; } }\n`],
+    ["slop.animated-layout", "E.tsx", `<div className="transition-[max-height]">x</div>`],
+    ["slop.side-tab", "r.css", `.x { border-left: 1px solid #000; border-radius: 8px; }\n.y { border-left: var(--hairline) solid #000; border-radius: 8px; }\n`],
+    ["slop.side-tab", "s.css", `.x {\n  border-left-width: 4px;\n  border-left-style: none;\n  border-radius: 8px;\n}\n`],
+    ["a11y.viewport-zoom-disabled", "M.tsx", "const viewport = `width=device-width, initial-scale=1, maximum-scale=${max}`;\nconst max = 5;\n"],
+    ["slop.vague-label", "V.tsx", `<a href="/pricing">Read more about pricing</a>\n<button type="button">Continue to payment</button>\n<a href="/x">Order details</a>\n`],
+    ["slop.keyframe-toggle", "s.css", `.spinner:hover { animation-play-state: paused; }\n.menu.open { animation-play-state: running; }\n`],
+    ["slop.icon-hardcoded-color", "M.tsx", `<svg><path style="fill:currentColor" /></svg>\n<div style="fill:#fff" />\n`],
+    ["slop.bounce-easing", "A.tsx", `const spring = { type: "spring", stiffness: 300, damping: 24, bounce: 0 };\n`],
+    ["slop.crushed-tracking", "A.tsx", `<h2 className="text-3xl tracking-tight">Teams</h2>`],
+    ["slop.oversized-heading", "v.css", `h1 { font-size: 4rem; line-height: 1.1; }\n`],
+    ["slop.scale-zero", "w.css", `@keyframes pop-out { from { transform: scale(1); } to { transform: scale(0); } }\n`],
+    ["slop.scale-zero", "u.css", `.menu {\n  transform: scale(0);\n}\n`],
+    ["slop.grid-background", "x.css", `.x { background-image: linear-gradient(rgba(0,0,0,.2) 1px, transparent 1px); background-size: 20px 20px; }\n`],
+    ["slop.slow-ui-animation", "o.css", `.btn {\n  transition-duration: 200ms;\n}\n`],
   ];
   for (const [rule, file, text] of clean) assert.deepEqual(run(file, text, rule), [], `${rule} :: ${file}: ${text.slice(0, 70)}`);
   const hits = [
@@ -896,6 +951,36 @@ await test("lint: QA samples — benign real code fires no error rule (and none 
     ["slop.glow", "G.css", `.a { box-shadow: 0 0 8px #0ff; }\n.b { text-shadow: 0 0 6px #fff; }`, [1, 2]],
     ["slop.glow", "G.tsx", `<span className="shadow-[0_0_20px_#a855f7]">glow</span>`, 1],
     ["slop.default-gradient", "D.css", `.a { background: linear-gradient(90deg, #3b82f6, #22d3ee); }`, 1],
+    // the QA fixes and misses: the finding and the line it sits on
+    ["slop.manual-plural", "g.tsx", `const plural = "invoice" + "s";\nexport default plural;`, 1],
+    ["a11y.input-font-under-16", "i.css", `.form textarea {\n  font-size: 14px;\n}\n`, 2],
+    ["slop.animated-layout", "f.css", `@keyframes slideIn {\n  from { margin-left: -100%; }\n  to { margin-left: 0; }\n}\n`, [2, 3]],
+    ["slop.animated-layout", "D.tsx", `<div className="transition-[width,height]">x</div>`, 1],
+    ["slop.side-tab", "g.css", `:root { --bar: 4px; }\n.x { border-left: var(--bar) solid var(--accent); border-radius: 8px; }\n`, 2],
+    ["slop.side-tab", "h.css", `.x {\n  border-left-style: solid;\n  border-left-width: 4px;\n  border-radius: 8px;\n}\n`, 3],
+    ["slop.side-tab", "i.css", `.nav-item { border-radius: 8px; }\n.nav-item--active { border-left: 4px solid #3b82f6; }\n`, 2],
+    ["slop.side-tab", "j.css", `.card { border-radius: 8px; }\n.card { border-left: 4px solid #000; }\n`, 2],
+    // a style object without a radius never borrows one from another component's object
+    ["slop.side-tab", "t.tsx", `export const A = () => <div style={{ borderRight: '5px solid #0f766e', borderRadius: 12 }}>rounded</div>;\nexport const B = () => <div style={{ borderLeft: '6px solid #0f766e', padding: 16 }}>square</div>;\n`, 1],
+    ["a11y.viewport-zoom-disabled", "H.tsx", "const viewport = `width=device-width, initial-scale=1, maximum-scale=${1}`;\n", 1],
+    ["slop.vague-label", "L.html", `<a href="#top">Click <b>here</b> to return</a>`, 1],
+    ["slop.vague-label", "U.tsx", `<a href="/docs">More</a>\n<button type="button">Continue</button>`, [1, 2]],
+    ["slop.keyframe-toggle", "i.css", `.menu[aria-expanded="true"] { animation: pop 200ms; }\n`, 1],
+    ["slop.keyframe-toggle", "j.css", `.menu.is-open { animation: pop 200ms; }\n.menu.active { animation-name: pop; }\n`, [1, 2]],
+    ["slop.icon-hardcoded-color", "J.html", `<svg><path style="fill:#F15A24;" d="M0 0"/></svg>`, 1],
+    ["slop.bounce-easing", "f.css", `.alert { animation: bounceIn 0.6s both; }\n@keyframes bounceIn { from { opacity: 0; transform: scale(0.3); } }\n`, 1],
+    ["slop.bounce-easing", "h.css", `.pop { transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }\n`, 1],
+    ["slop.crushed-tracking", "E.tsx", `<h1 className="text-7xl tracking-tighter">Big</h1>`, 1],
+    ["slop.oversized-heading", "F.tsx", `<h1 className="text-[5rem]">Roadmap</h1>`, 1],
+    ["slop.oversized-heading", "e.css", `h1 { font-size: clamp(2.5rem, 6vw, 5rem); }\n`, 1],
+    ["slop.oversized-heading", "G.tsx", `<h1 style={{ fontSize: "96px" }}>Launch</h1>`, 1],
+    ["slop.scale-zero", "e.css", `@keyframes pop {\n  0% { transform: scale(0); opacity: 0; }\n  100% { transform: scale(1); opacity: 1; }\n}\n`, 2],
+    ["slop.scale-zero", "f.css", `.popover {\n  transform: scale(0);\n  transition: transform 200ms ease-out;\n}\n.popover.open {\n  transform: scale(1);\n}\n`, 2],
+    ["slop.scale-zero", "F.tsx", `<div className="scale-0 data-[state=open]:scale-100 transition-transform">x</div>`, 1],
+    ["slop.grid-background", "e.css", `.canvas-grid {\n  background-image: linear-gradient(rgba(148,163,184,0.25) 1px, transparent 1px),\n    linear-gradient(90deg, rgba(148,163,184,0.25) 1px, transparent 1px);\n  background-size: 24px 24px;\n}\n`, 2],
+    ["slop.grid-background", "h.css", `.grid { background-image: linear-gradient(rgb(229 231 235) 1px, transparent 1px), linear-gradient(90deg, rgb(229 231 235) 1px, transparent 1px); background-size: 20px 20px; }\n`, 1],
+    // the rule text reads the longhands: 400 ms on a button is over the 300 ms budget (the probe lists this same CSS as negative and positive)
+    ["slop.slow-ui-animation", "n.css", `.btn {\n  transition-property: transform;\n  transition-duration: 400ms;\n}\n`, 3],
   ];
   for (const [rule, file, text, line] of hits) assert.deepEqual(run(file, text, rule).map((f) => f.line), Array.isArray(line) ? line : [line], `${rule} :: ${file}: ${text.slice(0, 70)}`);
 });
@@ -1306,6 +1391,17 @@ await test("trace: Depends edges (missing id, cycle), Assumes without `checked b
   assert.deepEqual(of("trace.override-without-reason"), ["gold/manifest.json::warn:slop.rules.slop.glow is \"off\" (error by default) as a bare string: no reason is recorded"]);
   assert.match(r.findings.find((f) => f.rule === "trace.override-without-reason").fix, /object form/);
   assert.deepEqual(runTrace(root).findings.filter((f) => f.rule === "trace.override-without-reason"), [], "no settings, no override finding");
+  // slop.allowEmoji turns slop.emoji-in-ui off like an override and has no slot for a reason: the same warning, naming the setting
+  const allowEmoji = structuredClone(DEFAULT_SETTINGS);
+  allowEmoji.slop.allowEmoji = true;
+  const viaEmoji = runTrace(root, { settings: allowEmoji }).findings.filter((f) => f.rule === "trace.override-without-reason");
+  assert.deepEqual(viaEmoji.map((f) => `${f.severity}: ${f.message}`), ["warn: slop.allowEmoji turns slop.emoji-in-ui off (error by default) and records no reason"]);
+  assert.equal(viaEmoji[0].fix, 'record the decision as a slop.rules override in the object form with a reason: { "slop.emoji-in-ui": { "severity": "off", "reason": "…", "by": "…" } }');
+  assert.deepEqual(ruleOverrides(allowEmoji).map((o) => [o.rule, o.severity, o.reason, o.default, o.lowered, o.setting]), [["slop.emoji-in-ui", "off", null, "error", true, "slop.allowEmoji"]]);
+  allowEmoji.slop.rules = { "slop.emoji-in-ui": { severity: "off", reason: "consumer app: emoji are content" } };
+  assert.deepEqual(runTrace(root, { settings: allowEmoji }).findings.filter((f) => f.rule === "trace.override-without-reason"), [], "the object form with a reason records the decision");
+  allowEmoji.slop.rules = { "slop.emoji-in-ui": "error" };
+  assert.deepEqual(runTrace(root, { settings: allowEmoji }).findings.filter((f) => f.rule === "trace.override-without-reason"), [], "a raised rule is not lowered");
   // needs-decision with the forwardable form
   const decision = parseAcceptance(read("trace/ACCEPTANCE-decision.md"));
   assert.deepEqual([decision[0].automation.decider, decision[0].automation.recommended, decision[0].automation.why], ["design lead", "yes, ship it in Q1", "the palette tokens change either way"]);
@@ -1757,7 +1853,7 @@ process.exitCode = 1;
   assert.equal(Object.keys(state).length, 2, "both the a11y and the exp finding are attempts");
 });
 
-await test("check.mjs: the a11y stage starts the candidate (app.startCommand on ports.candidate) unless the app already answers, and stops it afterwards", async () => {
+await test("check.mjs: with app.startCommand set the a11y stage's candidate is always the app check starts itself (a port another process holds is an environment error naming the port, and the start command never runs); with it null the app answering at app.baseUrl is tested as it runs; a started app is stopped afterwards", async () => {
   const port = await freePort();
   const server = (text) => `import http from "node:http";\nhttp.createServer((req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("ok"); }).listen(${port}, "127.0.0.1");\n`;
   // the stage stub audits whatever answers at app.baseUrl and records it
@@ -1786,10 +1882,29 @@ fs.writeFileSync(path.join(dir, "a11y-result.json"), JSON.stringify({ checks: [{
   assert.equal(checkJson(root, runId).checks.find((c) => c.id === "a11y").status, "pass");
   assert.equal(await httpStatus(`http://localhost:${port}/`), null, "the started app is stopped when check ends");
 
-  // 2. the app already answers: startCommand is not run and that app keeps running
-  const running = makeProject({ manifest });
-  write(running, "gold/scripts/a11y.mjs", stub);
+  // 2. startCommand is set and another process holds the port: an environment error naming the port; the start command never runs and that server keeps running
+  const marker = `node -e "require('node:fs').writeFileSync('started.txt', '')" && node server.mjs --port {port}`;
+  const busy = makeProject({ manifest: { ...manifest, settings: { ...manifest.settings, app: { ...app, startCommand: marker } } } });
+  write(busy, "gold/scripts/a11y.mjs", stub);
   const external = spawn(process.execPath, ["--input-type=module", "-e", server("external")], { stdio: "ignore" });
+  try {
+    await waitReady(`http://localhost:${port}/`);
+    const refused = checkIn(busy, ["--only", "a11y", "--base", "main"], env);
+    assert.equal(refused.status, EXIT.USAGE, refused.stderr);
+    assert.match(refused.stderr, new RegExp(`environment error — the candidate could not be started: port ${port} is already in use by (pid \\d+ \\(node\\)|another process): goldberry starts the app itself when app\\.startCommand is set`));
+    assert.doesNotMatch(refused.stderr, /app ready at/);
+    assert.equal(fs.existsSync(path.join(busy, "started.txt")), false, "the start command was never spawned");
+    assert.equal(fs.existsSync(path.join(busy, "a11y-calls.txt")), false, "the stage never ran");
+    assert.equal(await httpStatus(`http://localhost:${port}/`), 200, "the server check did not start is left running");
+    assert.ok(!fs.existsSync(path.join(busy, "gold/state.json")), "an environment error counts no attempt");
+  } finally {
+    external.kill();
+  }
+
+  // 3. app.startCommand is null: the app already answering at app.baseUrl is tested as it runs and keeps running
+  const running = makeProject({ manifest: { ...manifest, settings: { ...manifest.settings, app: { ...app, startCommand: null } } } });
+  write(running, "gold/scripts/a11y.mjs", stub);
+  const own = spawn(process.execPath, ["--input-type=module", "-e", server("own")], { stdio: "ignore" });
   try {
     await waitReady(`http://localhost:${port}/`);
     const reused = checkIn(running, ["--only", "a11y", "--base", "main"], env);
@@ -1798,7 +1913,7 @@ fs.writeFileSync(path.join(dir, "a11y-result.json"), JSON.stringify({ checks: [{
     assert.equal(fs.readFileSync(path.join(running, "a11y-calls.txt"), "utf8"), "200\n");
     assert.equal(await httpStatus(`http://localhost:${port}/`), 200, "an app check did not start is not stopped");
   } finally {
-    external.kill();
+    own.kill();
   }
 
   // 3. startCommand that never comes up: the stage is an environment error with a11y.runtime.unreachable, no attempts
@@ -2330,6 +2445,17 @@ await test("a11y.removed-signal: a dropped accessibility attribute is a warning 
   const replaced = checkJson(root, runIdOf(checkIn(root, ["--only", "slop", "--base", "main"])));
   assert.ok(!replaced.findings.some((f) => f.rule === "a11y.removed-signal"), JSON.stringify(replaced.findings.map((f) => f.rule)));
   assert.equal(replaced.exitCode, EXIT.OK);
+  // the `+` lines of every changed file pool together: a label dropped in one file is replaced by the same attribute in a file the change set adds
+  const moved = (added) => {
+    const split = makeProject({
+      files: { ...CLEAN_GOLD, "src/Row.tsx": 'export function Row({ onClose }) {\n  return (\n    <button\n      aria-label="Close"\n      onClick={onClose}\n    >\n      ×\n    </button>\n  );\n}\n' },
+    });
+    write(split, "src/Row.tsx", 'export function Row({ onClose }) {\n  return (\n    <button\n      onClick={onClose}\n    >\n      ×\n    </button>\n  );\n}\n');
+    for (const [rel, content] of Object.entries(added)) write(split, rel, content);
+    return checkJson(split, runIdOf(checkIn(split, ["--only", "slop", "--base", "main"]))).findings.filter((f) => f.rule === "a11y.removed-signal").map((f) => `${f.file}:${f.line}`);
+  };
+  assert.deepEqual(moved({}), ["src/Row.tsx:4"], "no other file carries the label: the removal stands");
+  assert.deepEqual(moved({ "src/CloseButton.tsx": 'export const CloseButton = ({ onClose }) => <button aria-label="Close" onClick={onClose}>×</button>;\n' }), [], "the equivalent in a file the change set adds replaces it");
 });
 
 await test("guard: diff.devex-config-touched names the developer surface that changed (config files, scripts, manifest-named files)", () => {

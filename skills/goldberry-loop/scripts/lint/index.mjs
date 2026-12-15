@@ -2,13 +2,13 @@
  * lint/index.mjs — the rule registry of the slop/a11y lint and the file-level entry points.
  *
  *   activeRules(settings)                         the rules in force (slop.rules overrides applied)
- *   lintFile(root, rel, rules, tokens)            { findings, parseError? } for one file
+ *   lintFile(root, rel, rules, tokens)            { findings, linted } for one file
  *   markBaseline(findings, baseFindings)          findings that already existed at base -> isNew:false
  */
 import fs from "node:fs";
 import path from "node:path";
 import { ConfigError, parseRuleOverride, severityRank } from "../common.mjs";
-import { braceBlocks, findTags, lineIndexer, views } from "./util.mjs";
+import { braceBlocks, findTags, inRegexLiteral, lineIndexer, tagEnd, uiTextSpans, views } from "./util.mjs";
 import { defaultGradient, gradientText } from "./gradients.mjs";
 import { glassmorphism, glow } from "./effects.mjs";
 import { genericHeading, loremIpsum, placeholderName, vagueError } from "./copy.mjs";
@@ -24,7 +24,34 @@ import { animatedShadow, bounceEasing, easeIn, keyframeToggle, marquee, scaleZer
 import { aphoristicCadence, crushedTracking, fixedViewportHeight, hardOffsetShadow, imgNoDimensions, justifiedText, oversizedHeading, pulsingDot, sideTab, width100vw } from "./taste.mjs";
 import { clickOnDiv, iconHardcodedColor, inputFontUnder16, roleWithoutKeyboard, userSelectNoneBody, viewportZoomDisabled } from "./markup-rules.mjs";
 
+/** A `<` that opens a tag: followed by a letter and not preceded by an operand (`a<b`, `f(x)<y`). */
+const TAG_OPEN = /(?<![\w$)\].])<[A-Za-z]/g;
+const TAG_TEXT = 40;
+
+/**
+ * slop.parse-error — a file that cannot be read as written. A file that is not valid UTF-8 is reported
+ * by lintFile (no rule ran on it). The scan reports a markup file whose tag never closes — its `>` is
+ * missing, or an attribute quote before it is unclosed — once per file, on the line of the `<`. A `<`
+ * inside a script (`if (a < b)`), a comment, a string or a regex literal is not a tag. The tag is read from the file text
+ * with the file's quote rule: a backslash escapes a quote in JSX/TSX, not in an HTML, Vue or Svelte template.
+ */
+export const parseError = {
+  id: "slop.parse-error",
+  severity: "warn",
+  fix: "fix the encoding or close the tag (its `>` or the unclosed attribute quote), or exclude the file with settings.slop.exclude",
+  scan(ctx) {
+    if (ctx.kind === "css") return;
+    for (const m of ctx.structure.matchAll(TAG_OPEN)) {
+      // the regex check comes second: it only runs for a tag that never closes
+      if (tagEnd(ctx.code, m.index + 1, { escapes: ctx.escapes }) !== -1 || inRegexLiteral(ctx, m.index)) continue;
+      ctx.emit(ctx.lineOf(m.index), `tag without its closing ">" (unclosed attribute quote?): ${ctx.text.slice(m.index, m.index + TAG_TEXT).split("\n")[0]}`);
+      return;
+    }
+  },
+};
+
 export const RULES = [
+  parseError,
   gradientText,
   defaultGradient,
   glassmorphism,
@@ -83,20 +110,21 @@ const CSS_EXTENSIONS = new Set([".css", ".scss", ".sass", ".less"]);
 /** Test and story files hold fixture data and assertions, not UI: they are never linted. */
 const NOT_UI = /\.(test|spec|stories)\.[cm]?[jt]sx?$/;
 const SNIPPET_LENGTH = 160;
-
 const shortId = (ruleId) => ruleId.slice(ruleId.indexOf(".") + 1);
 
 /**
  * Every `slop.rules` override with the rule's declared severity (ConfigError on an unknown rule or an invalid value):
- * [{ rule, severity, reason, by, review, default, lowered, bare }]. `lowered` is true when the override is off or below
- * the declared severity; `bare` is true for the string form; `reason` is null when none was recorded.
+ * [{ rule, severity, reason, by, review, default, lowered, bare, setting? }]. `lowered` is true when the override is
+ * off or below the declared severity; `bare` is true for the string form; `reason` is null when none was recorded.
+ * `slop.allowEmoji: true` with no override of `slop.emoji-in-ui` is an override in effect too: it turns the rule off and
+ * has no slot for a reason (`setting` names the setting).
  */
 export function ruleOverrides(settings) {
   const overrides = settings.slop.rules;
   const known = new Set(RULES.flatMap((rule) => [rule.id, shortId(rule.id)]));
   const unknown = Object.keys(overrides).find((key) => !known.has(key));
   if (unknown) throw new ConfigError(`settings.slop.rules: unknown rule "${unknown}" (known: ${RULE_IDS.join(", ")})`);
-  return RULES.map((rule) => ({ rule, override: overrides[rule.id] ?? overrides[shortId(rule.id)] }))
+  const entries = RULES.map((rule) => ({ rule, override: overrides[rule.id] ?? overrides[shortId(rule.id)] }))
     .filter((entry) => entry.override !== undefined)
     .map(({ rule, override }) => {
       const parsed = parseRuleOverride(rule.id, override);
@@ -111,6 +139,10 @@ export function ruleOverrides(settings) {
         lowered: parsed.severity === "off" || (severityRank[parsed.severity] ?? 0) < severityRank[rule.severity],
       };
     });
+  if (settings.slop.allowEmoji === true && !entries.some((entry) => entry.rule === "slop.emoji-in-ui")) {
+    entries.push({ rule: "slop.emoji-in-ui", severity: "off", reason: null, by: null, review: null, default: "error", lowered: true, bare: false, setting: "slop.allowEmoji" });
+  }
+  return entries;
 }
 
 /** The rules in force: `slop.rules` overrides (string or object form, full or short id), emoji allowed via slop.allowEmoji, raw-color only with a tokens file. */
@@ -132,30 +164,27 @@ export function activeRules(settings) {
 const snippetOf = (line) => (line ?? "").trim().slice(0, SNIPPET_LENGTH);
 const normalize = (message) => String(message).replace(/[0-9]/g, "").replace(/\s+/g, " ").trim();
 
-const parseErrorFinding = (file, reason) => ({
-  rule: "slop.parse-error",
-  severity: "warn",
-  file,
-  line: 1,
-  message: `file is not valid UTF-8 (${reason}); no rule ran`,
-  snippet: "",
-  fix: "fix the encoding, or exclude the file with settings.slop.exclude",
-});
+const parseErrorFinding = (rule, file, message) => ({ rule: rule.id, severity: rule.severity, file, line: 1, message, snippet: "", fix: rule.fix });
 
 /**
  * lintText(text, file, settings, rules, tokens) -> [{ rule, severity, file, line, message, snippet, fix }]
  * sorted by line, then rule id.
  */
 export function lintText(text, file, settings, rules, tokens = null, env = {}) {
-  const kind = CSS_EXTENSIONS.has(path.extname(file).toLowerCase()) ? "css" : "markup";
+  const extension = path.extname(file).toLowerCase();
+  const kind = CSS_EXTENSIONS.has(extension) ? "css" : "markup";
+  // in an HTML, Vue or Svelte template a backslash is an ordinary character inside an attribute value
+  const escapes = kind === "css" || !/\.(?:html|vue|svelte)$/.test(extension);
   const { code, structure } = views(text, kind);
   const lineOf = lineIndexer(text);
   const codeLines = code.split("\n");
   const rawLines = text.split("\n");
   let blocks = null;
+  let uiText = null;
   const findings = [];
   const ctx = {
     kind,
+    escapes,
     text,
     code,
     structure,
@@ -168,6 +197,9 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
     },
     blocks() {
       return (blocks ??= braceBlocks(structure, code));
+    },
+    uiText() {
+      return (uiText ??= uiTextSpans(code));
     },
     tags: (name) => findTags(structure, code, name, lineOf),
     closeParen(open) {
@@ -194,7 +226,7 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
 
 /**
  * Lints one file under root -> { findings, linted }. A file that is not UTF-8 yields a single
- * slop.parse-error finding; test and story files are not UI and are not linted (`linted: false`).
+ * slop.parse-error finding (none when that rule is off); test and story files are not UI and are not linted (`linted: false`).
  */
 export function lintFile(root, rel, settings, rules, tokens = null, env = {}) {
   if (NOT_UI.test(rel)) return { findings: [], linted: false };
@@ -203,7 +235,8 @@ export function lintFile(root, rel, settings, rules, tokens = null, env = {}) {
     text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(path.join(root, rel)));
   } catch (err) {
     if (!(err instanceof TypeError)) throw err;
-    return { findings: [parseErrorFinding(rel, err.message)], linted: true };
+    const rule = rules.find((r) => r.id === "slop.parse-error");
+    return { findings: rule ? [parseErrorFinding(rule, rel, `file is not valid UTF-8 (${err.message}); no rule ran`)] : [], linted: true };
   }
   return { findings: lintText(text, rel, settings, rules, tokens, env), linted: true };
 }
