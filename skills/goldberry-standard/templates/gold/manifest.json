@@ -130,6 +130,9 @@
     ],
     "attempts": {
       "max": 2
+    },
+    "diff": {
+      "worstCase": false
     }
   },
   "roles": [

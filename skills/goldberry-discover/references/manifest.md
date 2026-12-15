@@ -20,11 +20,12 @@ Every page and endpoint must be cited in `gold/DISCOVERY.md` with a `file:line`.
 | Key | Meaning |
 |---|---|
 | `app` | Product name and framework, copied from discovery. |
+| `app.startCommand` | Shell command that serves the candidate on `{port}` (`ports.candidate`, or the port `app.baseUrl` names). Set: goldberry starts the app itself for every frame and never tests a server it did not start; a port another process holds is an environment error (exit 2) naming the process. `null`: the server you start yourself at `app.baseUrl` is waited for and tested. |
 | `ports` | `{ dev, staging }` ports or URLs the scripts may target. |
 | `baseline` | Directory of the approved baseline (`gold/baseline/`). |
 | `browser` | `{ "binary": "agent-browser" }`: the only driver. agent-browser >= 0.44.0; its npm launcher needs Node >= 22. |
 | `capture` | `{ viewports, breakpoints, dismiss, settleMs }` for screenshots. `breakpoints` (default `[]`) lists widths whose both sides `diff` also captures (`b-1` and `b`, as tall as the nearest configured viewport). Default viewports: mobile 390×844, tablet 1024×768, desktop 1440×900 (a project may override them; WCAG 1.4.10 Reflow is checked at 320 regardless). || `app.ready` | Optional `{ "text": null, "selector": null }`: after `app.readyPath` answers, the served HTML must contain `text` and match `selector` (`#id`, `.class` or `tag` only) within `app.readyTimeoutMs`, else the apps goldberry starts are refused with an environment error naming what never showed.
-| `perf` | `{ "lcp": 2500, "cls": 0.1, "ttfb": 800, "fcp": 1800, "regressionRatio": 1.25 }`: budgets in ms (CLS unitless). |
+| `perf` | `{ "lcp": 2500, "cls": 0.1, "ttfb": 800, "fcp": 1800, "regressionRatio": 1.25 }`: budgets in ms (CLS unitless); a regression also needs more than 100 ms (0.05 for CLS). |
 | `vision` | `{ "primary": { "provider": "pi", "model": "zai/glm-5.4", "command": null, "timeoutMs": 120000 } }`: the `eye` script's reviewer. `command` is `null` (use the built-in `pi` call) or a program that replaces it. |
 | `slop` | `{ "include": ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"], "exclude": ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"], "tokensFile": null, "allowEmoji": false, "extraPlaceholders": [], "rules": {} }`. `rules` (`slop.rules`): a rule override is `"off"`, `"warn"` or `"error"`, or an object `{ "severity": "off"|"warn"|"error", "reason": "<why>", "by": "<name>", "review": "YYYY-MM" }` (severity required, reason a non-empty string, by and review optional); a bare string that lowers a rule is reported by `trace.override-without-reason`. Rule ids are lint ids such as `slop.glow`, `a11y.img-alt`. `tokensFile` (path to the design tokens) enables `slop.raw-color`. `*.test.*`, `*.spec.*` and `*.stories.*` files are never linted. The severity threshold is not a setting: it is the `--fail-on error|warn` flag of `check.mjs`. |
 | `openapi` | Path to the OpenAPI file, if any. |
@@ -32,6 +33,7 @@ Every page and endpoint must be cited in `gold/DISCOVERY.md` with a `file:line`.
 | `bombadil` | `{ "enabled": false, "timeLimit": "5m", "spec": "gold/properties.ts", "args": [] }`: property-based testing, full level only (linux-x64/arm64 and Apple Silicon). |
 | `safeHosts` | Hosts to which non-GET requests may go. Empty by default. |
 | `protected` | Globs only CODEOWNERS may change (default: `gold/tests/**`, `gold/unit/**`, `gold/ACCEPTANCE.md`, `gold/STANDARD.md`, `gold/DESIGN.md`, `gold/copy.md`, `gold/manifest.json`, `gold/properties.ts`, `gold/baselines/a11y-known.json`). |
+| `diff` | `{ "worstCase": false }`: with `true`, `diff` also judges every candidate page with injected long text and 12-row lists and captures `*.worst.png`; findings `diff.page.worst-overflow` and `diff.page.worst-clipped` are warnings. Must be `true` or `false`.
 | `attempts` | `{ "max": 2 }`: the stop-loss (P4). Attempts are counted per finding fingerprint and reset by themselves when the finding stops failing; `check.mjs --reset-attempts` or `frame.mjs --reset` clears all of them. |
 | `phase` | `{ "enabled": false, "skillDir": null, "baseline": "phase-baseline.json", "paths": ["src"] }`: the optional source scan for animation and rendering work (vercel-labs/phase). Findings `phase.<signal>` (new critical = error, new high = warn); `phase.not-installed` is an error when requested with `--only phase`, otherwise skipped with a reason; `phase.failed` means the scan itself crashed. |
 
@@ -104,6 +106,7 @@ Only GET endpoints are ever called. A `POST` entry may be documented but is skip
     "bombadil": { "enabled": false, "timeLimit": "5m", "spec": "gold/properties.ts", "args": [] },
     "safeHosts": [],
     "slop": { "include": ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"], "exclude": ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"], "tokensFile": null, "allowEmoji": false, "extraPlaceholders": [], "rules": {} },
+    "diff": { "worstCase": false },
     "attempts": { "max": 2 }
   },
   "roles": [

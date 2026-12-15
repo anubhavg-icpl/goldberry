@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Billing</title>
+  <style>
+    body { margin: 0; font: 14px/18px sans-serif; }
+    .layout { display: flex; }
+    .sidebar { width: 160px; flex: none; padding: 8px; }
+    .main { flex: none; display: flex; flex-direction: column; align-items: flex-start; }
+    #save { flex: none; white-space: nowrap; }
+    .main h1 { max-width: 200px; }
+    #clipme { width: 120px; height: 18px; overflow: hidden; white-space: nowrap; }
+    .table-wrap { width: 200px; overflow-x: auto; }
+    .table-wrap td { white-space: nowrap; padding: 2px 4px; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="/rigid.html">Reports</a></li>
+        <li><a href="/flexible.html">Settings</a></li>
+      </ul>
+    </aside>
+    <main class="main">
+      <h1>Billing</h1>
+      <button id="save" type="button">Export invoices</button>
+      <p id="clipme">Invoices</p>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>eu-central-1-production</td></tr>
+            <tr><td>us-east-1-staging</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

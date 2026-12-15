@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Endpoints</title>
+  <style>
+    body { margin: 0; padding: 8px; font: 14px/18px sans-serif; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { white-space: nowrap; text-align: left; padding: 4px 8px; }
+    #clipme { width: 120px; height: 18px; overflow: hidden; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <h1>Endpoints</h1>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Region</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>checkout</td><td>eu-central-1</td><td>healthy</td></tr>
+        <tr><td>billing</td><td>us-east-1</td><td>degraded</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p id="clipme">Region</p>
+</body>
+</html>

@@ -98,6 +98,7 @@ export const DEFAULT_SETTINGS = {
     "gold/baselines/a11y-known.json",
   ],
   attempts: { max: 2 },
+  diff: { worstCase: false },
 };
 
 // ---------------------------------------------------------------------------

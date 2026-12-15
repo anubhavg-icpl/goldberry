@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Billing</title>
+  <style>
+    body { margin: 0; padding: 8px; font: 14px/18px sans-serif; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .actions button { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+    ul { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+    table { table-layout: fixed; width: 100%; border-collapse: collapse; }
+    th, td, li, p, h1 { overflow-wrap: anywhere; text-align: left; }
+  </style>
+</head>
+<body>
+  <h1>Billing</h1>
+  <div class="actions">
+    <button type="button">Save</button>
+    <button type="button">Cancel</button>
+  </div>
+  <p>OK</p>
+  <ul>
+    <li>Open</li>
+    <li>Paid</li>
+    <li>Overdue</li>
+  </ul>
+  <table>
+    <thead>
+      <tr><th>Invoice</th><th>Amount</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Acme Corp</td><td>1,284.00</td><td>paid</td></tr>
+      <tr><td>Globex</td><td>98.50</td><td>pending</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>

@@ -73,7 +73,7 @@ Pillars: intuitive, responsive, production-ready, enterprise-grade.
 - DES-004: Every colour, spacing and type value comes from the tokens file; no raw values in components.
   - Manual: enforced by `node gold/scripts/check.mjs --only slop` (rule raw-color) once settings.slop.tokensFile points at the tokens; no test can prove intent
 - DES-005: No page overflows horizontally at 390, 768 or 1440 px (responsive).
-  - Compiled: diff.page.horizontal-overflow and gold/tests/acceptance.spec.ts#AX-021
+  - Compiled: diff.page.horizontal-overflow, diff.page.worst-overflow, diff.page.worst-clipped and gold/tests/acceptance.spec.ts#AX-021
 - DES-006: Every table renders 10,000 rows without layout shift once the first rows are visible (enterprise-grade).
   - Manual: needs the 10k fixture and a throttled trace (see AX-025); compile after the fixture exists
 - DES-007: Every page laid out right-to-left keeps the same overflow limits (enterprise-grade).

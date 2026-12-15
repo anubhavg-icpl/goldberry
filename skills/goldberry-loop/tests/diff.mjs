@@ -7,7 +7,8 @@
  * Unit checks of the pure modules (png.mjs, aria-diff.mjs, api-diff.mjs, perf.mjs,
  * experiments.mjs, serve.mjs) and integration runs of diff.mjs against the fixture
  * sites in fixtures/diff/{a,b,noise} and fixtures/diff/clip/{a,b} (clipped content and
- * a layout shift that moves a control) through the real agent-browser driver (on PATH,
+ * a layout shift that moves a control) and fixtures/diff/worst (the worst-case capture of
+ * settings.diff.worstCase: a rigid layout and a flexible one) through the real agent-browser driver (on PATH,
  * or GOLDBERRY_AGENT_BROWSER). Exit 0 = every check passed; anything else is a failure.
  */
 import assert from "node:assert/strict";
@@ -111,7 +112,7 @@ const VIEWPORTS = [
 ];
 
 /** Manifest with the two ports of the test repo; `extra` replaces top-level arrays, `viewports` the capture viewports, `app` and `capture` go under settings. */
-function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEWPORTS, app = {}, capture = {} }) {
+function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEWPORTS, app = {}, capture = {}, diff }) {
   const manifest = {
     version: 1,
     settings: {
@@ -127,6 +128,7 @@ function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEW
       ports: { candidate, baseline },
       capture: { viewports, ...capture },
       attempts: { max: 2 },
+      ...(diff === undefined ? {} : { diff }),
     },
     pages: PAGES,
     endpoints: ENDPOINTS,
@@ -178,6 +180,12 @@ const has = (data, rule) => assert.ok(rules(data).has(rule), `expected ${rule} i
 const hasNot = (data, rule) => assert.ok(!rules(data).has(rule), `unexpected ${rule} in ${ruleIds(data)}`);
 const pageOf = (data, id, viewport = "desktop") => data.pages.find((p) => p.id === id && p.viewport === viewport);
 const CLIP_VIEWPORTS = [{ name: "mobile", width: 390, height: 844 }];
+/** fixtures/diff/worst: rigid.html (a 160 px sidebar, a fixed-width button and a nowrap table in an overflow-x: auto wrapper), flexible.html (everything wraps) and scrolled.html (a nowrap table in an overflow-x: auto wrapper, plus one element that hides its text). */
+const WORST_PAGES = [
+  { id: "rigid", path: "/rigid.html" },
+  { id: "flexible", path: "/flexible.html" },
+  { id: "scrolled", path: "/scrolled.html" },
+];
 /** A literal string as a regular expression (selectors carry `(`, `)` and `.`). */
 const regexEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -1055,6 +1063,131 @@ if (driver.status !== 0) {
     assert.equal(await portOpen(clip.candidate), false);
     assert.equal(await portOpen(clip.baseline), false);
     assert.ok(!fs.existsSync(path.join(r, "gold", "worktrees")), "worktree dir left behind");
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: settings.diff.worstCase on: a fixed sidebar and a fixed-width button report diff.page.worst-overflow and diff.page.worst-clipped at 390 px (warn, exit 0), with a worst.png screenshot", async () => {
+    const worst = await makeRepo({ pair: ["worst"], twoCommits: false, extra: { pages: [WORST_PAGES[0], WORST_PAGES[1]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS, diff: { worstCase: true } });
+    const r = worst.root;
+    const out = runCli(r, ["--base", worst.shaA, "--run-id", "r-worst", "--only", "pages"]);
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.match(out.stdout, /^diff: r-worst pages=2 changed=0 broken=0 errors=0 warns=2 parked=0$/m);
+    const dir = runDir(r, "r-worst");
+    const d = readJson(path.join(dir, "diff.json"));
+        const ruleCount = (rule) => d.findings.filter((x) => x.rule === rule);
+    const overflow = ruleCount("diff.page.worst-overflow");
+    const clipped = ruleCount("diff.page.worst-clipped");
+    assert.deepEqual(overflow.map((x) => [x.page, x.viewport, x.severity, x.isNew]), [["rigid", "mobile", "warn", true]]);
+    assert.deepEqual(clipped.map((x) => [x.page, x.viewport, x.severity, x.isNew]), [["rigid", "mobile", "warn", true]]);
+    assert.match(overflow[0].message, /^page is \d+px wider than the viewport with long text and 12-row lists \(scrollWidth \d+ > clientWidth 390\): #save "Export invoices( Export invoices)*": right edge \d+px, \d+px past the 390px viewport$/);
+    assert.match(clipped[0].message, /^#clipme "Invoices Invoices Invoices Invoices": its text is cut off by its own box \(overflow-x: hidden; scrollWidth \d+ > clientWidth 120; \d[\d,]* px outside the box\)$/);
+    assert.ok(d.findings.every((x) => x.fix.length > 0), "every worst-case finding says how to fix it");
+    const page = pageOf(d, "rigid", "mobile");
+    assert.deepEqual([page.status, page.overflow, page.clipped], ["unchanged", false, false], "the capture itself is not judged by the injected page");
+    assert.equal(page.worst.clipped.length, 1);
+    // the furthest text is a nowrap cell inside the overflow-x: auto wrapper; the wrapper takes it, so the button is what makes the page scroll
+    assert.deepEqual([page.worst.widest.selector, page.worst.widest.tag], ["#save", "button"]);
+    assert.ok(page.worst.widest.past >= 60, `the button runs past the viewport: ${page.worst.widest.past}px`);
+    assert.equal(page.worst.overflowPx, page.worst.widest.past, "the button is what makes the page wide");
+    assert.ok(overflow[0].message.includes(`right edge ${page.worst.widest.rect.x + page.worst.widest.rect.width}px`), "the button's box is what runs past the viewport");
+    assert.equal(overflow[0].message.startsWith(`page is ${page.worst.overflowPx}px wider`), true);
+    assert.deepEqual([page.worst.clipped[0].selector, page.worst.clipped[0].text], ["#clipme", "Invoices Invoices Invoices Invoices"]);
+    assert.ok(page.worst.injectedTexts >= 4, `texts injected: ${JSON.stringify(page.worst)}`);
+    assert.equal(page.worst.clonedRows, 19, "9 clones for the ul of 3 items, 10 for the tbody of 2 rows");
+    assert.equal(d.checks.find((c) => c.id === "rigid mobile-light").summary, "2 warns");
+    for (const file of ["mobile-light.png", "mobile-light.annotated.png", "mobile-light.worst.png", "mobile-light.aria.yml", "mobile-light.elements.json"]) {
+      assert.ok(fs.existsSync(path.join(dir, "pages", "rigid", file)), file);
+    }
+    const capture = readJson(path.join(dir, "capture.json")).pages.find((p) => p.page === "rigid");
+    assert.deepEqual(capture.files, { png: "pages/rigid/mobile-light.png", annotated: "pages/rigid/mobile-light.annotated.png", aria: "pages/rigid/mobile-light.aria.yml", elements: "pages/rigid/mobile-light.elements.json", perf: "pages/rigid/mobile-light.perf.json", worst: "pages/rigid/mobile-light.worst.png" });
+    // the screenshot shows the injected page: it is wider than the 390 px viewport
+    const png = decodePng(fs.readFileSync(path.join(dir, "pages", "rigid", "mobile-light.worst.png")));
+    assert.equal(png.width, 390 + page.worst.overflowPx, "the worst-case screenshot is as wide as the injected page");
+    // the baseline was not injected
+    assert.equal("worst" in readJson(path.join(dir, "baseline", "capture.json")).pages[0], false);
+    assert.ok(!fs.existsSync(path.join(dir, "baseline", "pages", "rigid", "mobile-light.worst.png")));
+    // the same with the noise capture off: the app is stopped
+    assert.equal(await portOpen(worst.candidate), false);
+    assert.equal(await portOpen(worst.baseline), false);
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: settings.diff.worstCase on: a layout that wraps and shrinks reports neither worst id; lists are padded to 12", async () => {
+    const worst = await makeRepo({ pair: ["worst"], twoCommits: false, extra: { pages: [WORST_PAGES[1]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS, diff: { worstCase: true } });
+    const r = worst.root;
+    const out = runCli(r, ["--base", worst.shaA, "--run-id", "r-worst-flex", "--only", "pages"]);
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.equal(out.stdout, "diff: r-worst-flex pages=1 changed=0 broken=0 errors=0 warns=0 parked=0\n");
+    const dir = runDir(r, "r-worst-flex");
+    const d = readJson(path.join(dir, "diff.json"));
+    assert.deepEqual(d.findings, []);
+    const page = pageOf(d, "flexible", "mobile");
+    assert.deepEqual([page.worst.overflowPx, page.worst.widest, page.worst.clipped], [0, null, []]);
+    assert.ok(page.worst.injectedTexts >= 5, `texts injected: ${JSON.stringify(page.worst)}`);
+    assert.equal(page.worst.clonedRows, 19, "9 clones for the ul of 3 items and 10 for the tbody of 2 rows");
+    assert.ok(fs.existsSync(path.join(dir, "pages", "flexible", "mobile-light.worst.png")));
+    const png = decodePng(fs.readFileSync(path.join(dir, "pages", "flexible", "mobile-light.worst.png")));
+    assert.equal(png.width, 390, "nothing runs past the viewport");
+    assert.equal(await portOpen(worst.candidate), false);
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: settings.diff.worstCase on: long text in a table inside an overflow-x: auto wrapper is not diff.page.worst-clipped (a scroll region is not clipping); only the element that hides its text is", async () => {
+    const worst = await makeRepo({ pair: ["worst"], twoCommits: false, extra: { pages: [WORST_PAGES[2]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS, diff: { worstCase: true } });
+    const r = worst.root;
+    const out = runCli(r, ["--base", worst.shaA, "--run-id", "r-scroll", "--only", "pages"]);
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.equal(out.stdout, "diff: r-scroll pages=1 changed=0 broken=0 errors=0 warns=1 parked=0\n");
+    const d = readJson(path.join(runDir(r, "r-scroll"), "diff.json"));
+    const clipped = d.findings.filter((x) => x.rule === "diff.page.worst-clipped");
+    assert.deepEqual(clipped.map((x) => [x.page, x.viewport, x.severity]), [["scrolled", "mobile", "warn"]]);
+    assert.match(clipped[0].message, /^#clipme "Region Region Region Region Region": its text is cut off by its own box \(overflow-x: hidden; scrollWidth \d+ > clientWidth 120; \d[\d,]* px outside the box\)$/);
+    hasNot(d, "diff.page.worst-overflow");
+    const page = pageOf(d, "scrolled", "mobile");
+    // the nowrap cells got long, so the wrapper scrolls; the document does not, and the wrapper is not named
+    assert.deepEqual([page.worst.overflowPx, page.worst.widest, page.worst.clipped.map((c) => c.selector)], [0, null, ["#clipme"]]);
+    assert.deepEqual([page.worst.injectedTexts >= 11, page.worst.clonedRows], [true, 10]);
+    assert.equal(await portOpen(worst.candidate), false);
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: settings.diff.worstCase off (default): no worst key, no worst screenshot, the same findings as without the setting", async () => {
+    const worst = await makeRepo({ pair: ["worst"], twoCommits: false, extra: { pages: [WORST_PAGES[0], WORST_PAGES[1]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS });
+    const r = worst.root;
+    const out = runCli(r, ["--base", worst.shaA, "--run-id", "r-plain", "--only", "pages"]);
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.equal(out.stdout, "diff: r-plain pages=2 changed=0 broken=0 errors=0 warns=0 parked=0\n");
+    const dir = runDir(r, "r-plain");
+    const d = readJson(path.join(dir, "diff.json"));
+    assert.deepEqual(d.findings, []);
+    for (const page of d.pages) assert.equal("worst" in page, false, `${page.id} has a worst key`);
+    assert.ok(!JSON.stringify(d).includes("worst"), "diff.json does not mention worst");
+    assert.ok(!JSON.stringify(readJson(path.join(dir, "capture.json"))).includes("worst"), "capture.json does not mention worst");
+    const files = fs.readdirSync(path.join(dir, "pages", "rigid"));
+    assert.ok(!files.some((f) => f.includes("worst")), files.join(", "));
+    assert.equal(await portOpen(worst.candidate), false);
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: settings.diff.worstCase must be true or false: a string is a ConfigError (exit 2) naming the key; true is accepted and the dry run lists the check", async () => {
+    const worst = await makeRepo({ pair: ["worst"], twoCommits: false, extra: { pages: [WORST_PAGES[0]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS, diff: { worstCase: "yes" } });
+    const r = worst.root;
+    const out = runCli(r, ["--base", worst.shaA, "--run-id", "r-worst-bad"]);
+    assert.equal(out.code, EXIT_USAGE, out.stdout + out.stderr);
+    assert.match(out.stderr, /settings\.diff\.worstCase must be a boolean \(got "yes"\)/);
+    assert.equal(fs.existsSync(runDir(r, "r-worst-bad")), false, "no run dir for a bad manifest");
+    for (const value of [1, null, {}]) {
+      writeManifest(r, { candidate: worst.candidate, baseline: worst.baseline, extra: { pages: [WORST_PAGES[0]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS, diff: { worstCase: value } });
+      const each = runCli(r, ["--dry-run"]);
+      assert.equal(each.code, EXIT_USAGE, `${JSON.stringify(value)}: ${each.stdout}${each.stderr}`);
+      assert.match(each.stderr, /settings\.diff\.worstCase must be /);
+    }
+    writeManifest(r, { candidate: worst.candidate, baseline: worst.baseline, extra: { pages: [WORST_PAGES[0]], endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS, diff: { worstCase: true } });
+    const dry = runCli(r, ["--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.match(dry.stderr, /worst case \(settings\.diff\.worstCase\): every candidate page of the light theme/);
+    assert.equal(await portOpen(worst.candidate), false);
     fs.rmSync(r, { recursive: true, force: true });
   });
 

@@ -29,6 +29,7 @@ Run dir: `gold/runs/<runId>/`. After `diff.mjs` it holds `diff.json`, `capture.j
 | `regions` | Region[] | Changed areas, clustered from the pixel mask |
 | `noiseRegions` | Region[] | Regions excluded by `--noise-mask` |
 | `aria` | `{ added: string[], removed: string[], nameLosses: { selector, name }[] }` | Accessibility tree diff |
+| `worst` | `Worst case` | Only with `settings.diff.worstCase`: the page judged after long text and 12-row lists were injected (light theme); absent otherwise |
 
 ### Region
 
@@ -39,6 +40,10 @@ Run dir: `gold/runs/<runId>/`. After `diff.mjs` it holds `diff.json`, `capture.j
 | `crops` | `{ baseline, candidate, annotated }` | Paths under the run dir (experiment deltas: `{ control, variant }`) |
 | `elementsFile`, `elementIndexes` | string, number[] | Candidate elements JSON and the indexes intersecting the region |
 | `baselineElementsFile`, `baselineElementIndexes` | string, number[] | Same for the baseline |
+
+### Worst case
+
+`{ injectedTexts, clonedRows, overflowPx, widest, clipped }`. `injectedTexts` text nodes were lengthened and `clonedRows` rows or list items cloned in place. `overflowPx` is how far the injected document scrolls sideways (`scrollWidth - clientWidth`, 0 when it fits); `worst-overflow` is a finding when it is above 1. `widest` is `{ selector, tag, text, rect: { x, y, width, height }, right, past }`, the element that makes the page scroll: the one whose box or text reaches furthest past the viewport among those no ancestor clips or scrolls on the x axis (`right` and `past` in px), or null. `clipped` lists up to 10 `{ selector, tag, text, overflowX, overflowY, scrollWidth, clientWidth, scrollHeight, clientHeight, clippedPx }`: elements whose box cuts their text off and unreachable (`overflow: hidden` or `clip` on that axis), worst first; a scroll region (`auto`, `scroll`) is never listed. Each entry of `clipped` is one `diff.page.worst-clipped` finding. The injected page is `pages/<page>[@suffix]/<combo>.worst.png`; the numbers describe the candidate only and are never compared with the baseline.
 
 ### Endpoint
 
@@ -63,6 +68,8 @@ Run dir: `gold/runs/<runId>/`. After `diff.mjs` it holds `diff.json`, `capture.j
 | `diff.page.changed` | info | review |
 | `diff.page.dimension-change` | warn | review / fix |
 | `diff.page.horizontal-overflow` | error when new, warn when pre-existing | fix |
+| `diff.page.worst-overflow` | warn | review; only with `settings.diff.worstCase`; never deducts Karat |
+| `diff.page.worst-clipped` | warn | review; only with `settings.diff.worstCase`; never deducts Karat |
 | `diff.aria.name-loss` | error | fix |
 | `diff.aria.structure-changed` | info | review |
 | `diff.api.field-removed` / `type-changed` / `status-5xx` / `error-introduced` / `unreachable` | error | regression (or needs-decision) |
@@ -71,7 +78,7 @@ Run dir: `gold/runs/<runId>/`. After `diff.mjs` it holds `diff.json`, `capture.j
 | `diff.no-baseline` | error | no baseline capture: provide `--base` or `--baseline` |
 | `exp.delta` | info | review (experiment variant vs control) |
 | `perf.lcp-budget`, `perf.cls-budget`, `perf.ttfb-budget`, `perf.fcp-budget` | warn | review; never deducts Karat |
-| `perf.<metric>-regressed` | warn | review; never deducts Karat |
+| `perf.<metric>-regressed` | warn | review; never deducts Karat; needs the ratio and more than 100 ms (0.05 for CLS) |
 
 ## Directory layout
 

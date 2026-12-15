@@ -36,7 +36,7 @@ Read goldberry's principles first.
 
 ## Procedure
 
-1. **Check the settings.** Read the `settings` block of `gold/manifest.json`: it must have `app.installCommand`, `app.startCommand` (with `{port}`) and `ports.baseline` / `ports.candidate`. If the two builds are already running, use the running candidate; the baseline still comes from `--base` or `--baseline`.
+1. **Check the settings.** Read the `settings` block of `gold/manifest.json`: it must have `app.installCommand`, `app.startCommand` (with `{port}`) and `ports.baseline` / `ports.candidate`. If a server already holds `ports.candidate` and `app.startCommand` is set, stop it: goldberry always starts the candidate itself, and a busy port is an environment error (exit 2) naming the process; with `app.startCommand` null, the running candidate at `app.baseUrl` is the one tested. The baseline still comes from `--base` or `--baseline`.
 
 2. **Run the diff.**
    ```
@@ -59,6 +59,7 @@ Read goldberry's principles first.
    | `frozen-changed` (`diff.page.frozen-changed`, error) | A page a human approved (`frozen: true`) changed by any pixel. | Unintended -> fix; intentional -> needs the human: a separate gold-only MR updates the baseline/approval, never in the same MR as the app change (P3). |
    | `changed` (`diff.page.changed`, info) | Pixels differ, not frozen. | Review item: open the crops, describe what changed, list for triage. |
    | `horizontal-overflow` (`diff.page.horizontal-overflow`) | `overflow` is set: `scrollWidth > clientWidth + 1` at any viewport. Error when new, warn when pre-existing. | Fix min-width/flex/wrap of the overflowing element; never `overflow-x: hidden` on `body`. |
+   - **Worst case** (only when `settings.diff.worstCase` is `true`): `diff.page.worst-overflow` (warn) and `diff.page.worst-clipped` (warn, up to 10 per page: text cut off and unreachable, `overflow: hidden` or `clip`; scroll regions are not flagged) judge the candidate page after long text and 12-row lists were injected; the message names the selector, and `pages[].worst` (`injectedTexts`, `clonedRows`, `overflowPx`, `widest`, `clipped[]`) holds the numbers. Open `pages/<page>[@suffix]/<combo>.worst.png` to see it. The text is synthetic, so read it as "this layout breaks under long labels", not as a pixel regression: never deduct Karat for it, fix min-width, wrapping or truncation with an ellipsis, and mark `[data-gb-skip-worst]` only on text that is real data (a code, an id).
    | `error` | Could not be captured. | Environment problem: fix and rerun once; otherwise not verified. |
    | `aria.nameLosses` (`diff.aria.name-loss`, error) | An element lost its accessible name. | Regression: restore the label/name. |
    | `aria` added/removed (`diff.aria.structure-changed`, info) | Accessibility tree changed. | Review item with the `added` / `removed` entries. |
@@ -83,7 +84,7 @@ Read goldberry's principles first.
 
 - `perf[] = { page, role, viewport, theme, state, baseline{ttfb,fcp,lcp,cls}, candidate{…} }`, mirrored in `pages/.../perf.json`. Every number is a single lab sample: report it as "lab estimate". The thresholds are field metrics at the 75th percentile; INP needs real interaction and is not measured.
 - Budgets in `settings.perf`: `{ lcp: 2500, cls: 0.1, ttfb: 800, fcp: 1800, regressionRatio: 1.25 }`.
-- `perf.<metric>-budget` and `perf.<metric>-regressed` (candidate > baseline x regressionRatio) are **always warn**: review items, they never deduct Karat or block.
+- `perf.<metric>-budget` and `perf.<metric>-regressed` (candidate > baseline x regressionRatio and by more than 100 ms; 0.05 for CLS) are **always warn**: review items, they never deduct Karat or block.
 - Noise caveat: a cold build, a baseline worktree still installing, or a single sample swings 20–30%; a rerun that goes back under the ratio is noise. A regression is real when it reproduces on a second run, the ratio holds on two metrics at once, or the change plausibly explains it. Then locate the cause in app code and list it with the numbers; never edit the budgets (gold file).
 
 ## Optional performance triage: d3k (manual, never in CI)
