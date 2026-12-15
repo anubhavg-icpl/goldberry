@@ -1,6 +1,8 @@
 {
   "name": "goldberry",
-  "owner": { "name": "goldberry contributors" },
+  "owner": {
+    "name": "goldberry contributors"
+  },
   "metadata": {
     "description": "Every UI, tested to the gold standard. Ten Agent Skills that let a coding agent establish a human-approved UI standard and enforce it with deterministic, zero-dependency checks.",
     "version": "0.1.0"
@@ -9,7 +11,7 @@
     {
       "name": "goldberry",
       "source": "./",
-      "description": "Discover a UI, approve a gold standard, generate tests, and run a deterministic frame (slop lint, API diff, accessibility, screenshot diff, vision review) in a loop with a stop-loss.",
+      "description": "Every UI, tested to the gold standard. Ten Agent Skills that let a coding agent establish a human-approved UI standard and enforce it with deterministic, zero-dependency checks.",
       "skills": [
         "./skills/goldberry-discover",
         "./skills/goldberry-standard",

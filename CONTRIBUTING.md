@@ -30,7 +30,7 @@ Work lands in lanes. Stay inside yours; ask the owner of another lane (or open a
 | browser | scripts `a11y`, `perf`, `baseline`: the ONLY scripts that spawn a browser; tests `browser.mjs` |
 | diff | scripts `diff`, `aria-diff`, `api-diff`, `openapi-diff`, `ab`, `experiments`; tests `diff.mjs` |
 | eye | scripts `eye`, `vision/*`; tests `eye.mjs` |
-| slop | `skills/goldberry-slop/**`, scripts `lint/*`, `trace`; fixtures in `tests/fixtures/` |
+| slop | `skills/goldberry-slop/**`, scripts `lint/*`, `trace`; fixtures in `skills/goldberry-loop/tests/fixtures/` |
 | rules | scripts `guard`, `tests-runner`, `bombadil` |
 | examples | `examples/northwind/**` |
 | templates | `skills/goldberry-standard/templates/**` |

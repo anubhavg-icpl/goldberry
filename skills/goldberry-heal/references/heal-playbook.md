@@ -14,7 +14,7 @@ Scope: locator repair in `gold/tests/**` only. Priority: `getByRole` > `getByLab
 | 8 | `waiting for response` / `page.waitForResponse` timeout | Endpoint path or status changed. | Update the URL matcher in `waitForResponse` to the new endpoint; if the endpoint is gone, that is an API regression (`diff.api.*`), not a heal. |
 | 9 | `networkidle` timeout / flaky | The page now keeps a connection open (polling, websocket). | Replace `waitForLoadState('networkidle')` with a specific waiter on the element or response the test needs. |
 | 10 | `expect(received).toHaveCount(n)` mismatch on a list | List length changed (seed data or feature). | Out of scope unless the MR says the count changed; then the seed fixture or the expected count is a human change. |
-| 11 | `snapshot` mismatch (`toHaveScreenshot`) | Visual change. | Not a locator repair: route to `../goldberry-diff/SKILL.md`; `--update-snapshots` only on a frozen page after approval. |
+| 11 | `snapshot` mismatch (`toHaveScreenshot`) | Visual change. | Not a locator repair: route to `../../goldberry-diff/SKILL.md`; `--update-snapshots` only on a frozen page after approval. |
 | 12 | `getByLabel` resolved to nothing | Label text or `for`/`id` link changed. | `getByRole('textbox', { name: 'Email address' })` with the new label text; if the label is gone, that is an `a11y` regression. |
 
 ## DOM excerpt discipline

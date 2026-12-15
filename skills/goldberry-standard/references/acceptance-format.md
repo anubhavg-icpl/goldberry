@@ -1,6 +1,6 @@
 # ACCEPTANCE.md format (`gold/ACCEPTANCE.md`)
 
-Acceptance examples are written from the spec, routes and API contract BEFORE any test or implementation exists (P3). They are protected and read-only for whoever implements. They are the single source that `../goldberry-generate/SKILL.md` compiles into tests.
+Acceptance examples are written from the spec, routes and API contract BEFORE any test or implementation exists (P3). They are protected and read-only for whoever implements. They are the single source that `../../goldberry-generate/SKILL.md` compiles into tests.
 
 ## Each example
 

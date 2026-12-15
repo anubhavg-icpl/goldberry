@@ -1,6 +1,6 @@
 # agent-browser exploration playbook
 
-Source: the verified cheat sheet `/tmp/goldberry-research/AGENT-BROWSER.md` (every line run against agent-browser 0.45.0 on 2026-12-14) plus `agent-browser --help`. Lines marked `(doc)` come from the help text and the shipped `skills get core` guide and were not executed. The README's examples are partly outdated: trust this file.
+Source: the verified cheat sheet `docs/agent-browser.md` at the repo root (every line run against agent-browser 0.45.0 on 2026-12-14) plus `agent-browser --help`. Lines marked `(doc)` come from the help text and the shipped `skills get core` guide and were not executed. The README's examples are partly outdated: trust this file.
 
 agent-browser (Vercel Labs, https://github.com/vercel-labs/agent-browser, Apache-2.0) is a native Rust CLI that opens pages, reads them as an accessibility tree and acts on elements from the shell. Goldberry explores the UI only with it; never Playwright MCP, Selenium or Puppeteer. The goldberry scripts drive the browser only through it.
 

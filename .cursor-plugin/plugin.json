@@ -1,7 +1,7 @@
 {
   "name": "goldberry",
   "displayName": "Goldberry",
-  "description": "Every UI, tested to the gold standard: a skill pack that lets an agent establish a human-approved UI standard and enforce it with deterministic checks.",
+  "description": "Every UI, tested to the gold standard. Ten Agent Skills that let a coding agent establish a human-approved UI standard and enforce it with deterministic, zero-dependency checks.",
   "version": "0.1.0",
   "author": { "name": "goldberry contributors" },
   "license": "MIT",

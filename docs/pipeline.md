@@ -61,7 +61,7 @@ git apply -R regression.patch && node gold/scripts/frame.mjs --reset     # PASS
 
 1. Prerequisites: Node >= 20 and `npm install -g agent-browser && agent-browser install --with-deps`. No `npm install` for goldberry.
 2. On every pull request: `node gold/scripts/frame.mjs --base "$BASE_SHA" --eye` and let the step fail on exit 1 or 3. Upload `gold/runs` as an artifact.
-3. Post the comment: `node gold/scripts/report.mjs --format md` writes `report.md`; the triage skill or a small step posts it using `templates/triage-comment.md`.
+3. Post the comment: `node gold/scripts/report.mjs --format md` writes `report.md`; the triage skill or a small step posts it using `skills/goldberry-standard/templates/triage-comment.md`.
 4. Nightly, on the default branch: `node gold/scripts/frame.mjs --level full --experiments all --eye --out reports/nightly`. It never fixes and files one issue per non-PASS run.
 
 The Karat score and deductions are in the [README](../README.md#the-karat-score); the exit-code playbook is in [reliability.md](reliability.md).

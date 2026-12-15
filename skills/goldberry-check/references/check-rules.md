@@ -7,7 +7,7 @@ Each row: meaning, typical root cause, the fix pattern, the anti-pattern ("never
 | Rule | Severity | Meaning | Typical root cause | Fix pattern | Never like this |
 |---|---|---|---|---|---|
 | `guard.gold-and-app-mixed` | error | The changeset edits both protected gold paths (`gold/**` including `gold/unit/**`, and `gold/manifest.json`) and app code in one change (P3). | Implementer added a test or tweaked a baseline while fixing the bug. | Split into two MRs: the gold-only change (pinned test, baseline, standard update) reviewed by the standard owner, and the app-only change. | Sneaking the gold edit into the app MR, or deleting the gold file to "clean up". |
-| `guard.test-weakened` | error | `.only(`, `.skip(`, `.fixme(` or `test.skip(` anywhere under `gold/tests/**` or `gold/unit/**`. | A test was isolated or silenced and left that way. | Remove the call; if the test is wrong, repair its locator (`../goldberry-heal/SKILL.md`) in a gold-only MR; if the app is wrong, fix the app. | Leaving it because "the suite is slow". |
+| `guard.test-weakened` | error | `.only(`, `.skip(`, `.fixme(` or `test.skip(` anywhere under `gold/tests/**` or `gold/unit/**`. | A test was isolated or silenced and left that way. | Remove the call; if the test is wrong, repair its locator (`../../goldberry-heal/SKILL.md`) in a gold-only MR; if the app is wrong, fix the app. | Leaving it because "the suite is slow". |
 
 The guard looks at changed files under `gold/tests` and `gold/unit` (and the other gold paths); goldberry's own runtime files (`gold/runs`, `gold/state.json`, `gold/worktrees`, `gold/auth`, `gold/loop.json`) are ignored by it.
 
@@ -17,7 +17,7 @@ Exit order: parked 3 > environment 2 (any check status `error`) > fail 1 > 0.
 
 ## openapi — breaking-change diff of the API spec vs base
 
-The spec diff emits `openapi.*` ids. `diff.api.*` ids belong only to `diff.mjs` runtime captures (see `../goldberry-diff/references/diff-anatomy.md`); the two are never mixed.
+The spec diff emits `openapi.*` ids. `diff.api.*` ids belong only to `diff.mjs` runtime captures (see `../../goldberry-diff/references/diff-anatomy.md`); the two are never mixed.
 
 | Rule | Severity | Meaning | Fix pattern | Never like this |
 |---|---|---|---|---|
@@ -64,13 +64,13 @@ Issues already listed in `gold/baselines/a11y-known.json` do not fail; new ones 
 
 ## slop — rule-based lint over changed UI files (only `isNew` fails)
 
-See `../goldberry-slop/references/slop-rules.md` for the full table (meaning, regex intuition, replacement, severity, override key). Summary of severities: `slop.gradient-text`, `slop.default-gradient`, `slop.glassmorphism`, `slop.glow`, `slop.placeholder-name`, `slop.lorem-ipsum`, `slop.vague-error`, `slop.generic-heading`, `slop.emoji-in-ui` (unless `allowEmoji`), `slop.raw-color` (only with `slop.tokensFile` configured) are errors; `slop.animated-layout`, `a11y.outline-none`, `a11y.placeholder-as-label`, `slop.parse-error` are warn unless overridden; `slop.heading-skip`, `a11y.img-alt`, `a11y.icon-button-name`, `a11y.positive-tabindex` are errors. Overrides go in `settings.slop`: `slop.rules: { "slop.glow": "off" }` — only with a human decision.
+See `../../goldberry-slop/references/slop-rules.md` for the full table (meaning, regex intuition, replacement, severity, override key). Summary of severities: `slop.gradient-text`, `slop.default-gradient`, `slop.glassmorphism`, `slop.glow`, `slop.placeholder-name`, `slop.lorem-ipsum`, `slop.vague-error`, `slop.generic-heading`, `slop.emoji-in-ui` (unless `allowEmoji`), `slop.raw-color` (only with `slop.tokensFile` configured) are errors; `slop.animated-layout`, `a11y.outline-none`, `a11y.placeholder-as-label`, `slop.parse-error` are warn unless overridden; `slop.heading-skip`, `a11y.img-alt`, `a11y.icon-button-name`, `a11y.positive-tabindex` are errors. Overrides go in `settings.slop`: `slop.rules: { "slop.glow": "off" }` — only with a human decision.
 
 ## tests — project Playwright tests and unit tests
 
 | Rule | Severity | Meaning | Fix pattern | Never like this |
 |---|---|---|---|---|
-| `tests.playwright-failed` | error | The project's Playwright run (`npx playwright test --config gold/playwright.config.ts`) failed. | Locator drift: `../goldberry-heal/SKILL.md`; assertion mismatch: regression. | `.skip`, `force: true`, retries. |
+| `tests.playwright-failed` | error | The project's Playwright run (`npx playwright test --config gold/playwright.config.ts`) failed. | Locator drift: `../../goldberry-heal/SKILL.md`; assertion mismatch: regression. | `.skip`, `force: true`, retries. |
 | `tests.unit-failed` | error | `settings.tests.unitCommand` exited non-zero. | Fix the code or the unit test. | Unsetting `tests.unitCommand`. |
 | `tests.config-missing` | error | `gold/playwright.config.ts` (or the unit command configuration) is missing. | Restore the protected file from the base ref; rerun once. | Creating a permissive config. |
 
@@ -78,9 +78,9 @@ Command the check runs: `npx playwright test --config gold/playwright.config.ts`
 
 | Situation | Root cause | Fix pattern | Never like this |
 |---|---|---|---|
-| Locator failure (element not found, strict mode, changed name) | Selector/text/structure changed in the app. | Repair the locator in `gold/tests/**` with `../goldberry-heal/SKILL.md` (gold-only MR). | `force: true`, `.skip`, `retries`, broad CSS. |
+| Locator failure (element not found, strict mode, changed name) | Selector/text/structure changed in the app. | Repair the locator in `gold/tests/**` with `../../goldberry-heal/SKILL.md` (gold-only MR). | `force: true`, `.skip`, `retries`, broad CSS. |
 | Assertion mismatch (expected value differs) | The behaviour changed. | It is a regression until a human says otherwise: report it; if intended, the human updates the test/standard in a gold-only MR. | Editing the assertion or expected snapshot in the app MR. |
-| Snapshot differs on a non-frozen page | Visual change. | Route to `../goldberry-diff/SKILL.md` review. | `--update-snapshots` in the app MR. |
+| Snapshot differs on a non-frozen page | Visual change. | Route to `../../goldberry-diff/SKILL.md` review. | `--update-snapshots` in the app MR. |
 
 ## experiments — `check --experiments <flag[,flag]>`
 

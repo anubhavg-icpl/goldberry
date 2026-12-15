@@ -10,11 +10,11 @@ goldberry is an open-source UI gold standard for coding agents, shipped as a **s
 
 | Path | Contents | Lane |
 |---|---|---|
-| `skills/goldberry-discover/` | map the app; `references/manifest.md` is the manifest spec | skills-core |
-| `skills/goldberry-standard/` | propose the standard; `templates/gold/**`, `templates/ci/**`, `templates/triage-comment.md` | skills-core, templates |
+| `skills/goldberry-discover/` | map the app; `skills/goldberry-discover/references/manifest.md` is the manifest spec | skills-core |
+| `skills/goldberry-standard/` | propose the standard; `skills/goldberry-standard/templates/gold/**`, `skills/goldberry-standard/templates/ci/**`, `skills/goldberry-standard/templates/triage-comment.md` | skills-core, templates |
 | `skills/goldberry-generate/` | compile acceptance examples into tests | skills-core |
 | `skills/goldberry-check/`, `-diff/`, `-eye/` | run the scripts and read their artifacts | skills-ops |
-| `skills/goldberry-slop/` | the slop gate; `references/slop-rules.md`, `references/integrations.md` | slop |
+| `skills/goldberry-slop/` | the slop gate; `skills/goldberry-slop/references/slop-rules.md`, `skills/goldberry-slop/references/integrations.md` | slop |
 | `skills/goldberry-heal/`, `-triage/` | fix findings; write the one MR comment | skills-core |
 | `skills/goldberry-loop/scripts/` | `common`, `check`, `report`, `a11y`, `diff`, `eye`, `frame`, `state`, `ab`, `overlay`, `openapi-diff`, `trace`, `guard`, `tests-runner`, `bombadil`, `aria-diff`, `api-diff`, `perf`, `experiments`, `serve`, `baseline`, `png`, `lint/*`, `vision/*` (all `.mjs`, plain Node ESM) | one lane per module group |
 | `skills/goldberry-loop/tests/` | `core.mjs`, `browser.mjs`, `diff.mjs`, `eye.mjs`, `frame.mjs`, run by `scripts/selftest.mjs` with `node:assert` | the lane of the module tested |
@@ -73,7 +73,7 @@ Change one, change all:
 
 ## Test expectations
 
-- `node skills/goldberry-loop/scripts/selftest.mjs` runs `tests/{core,browser,diff,eye,frame}.mjs` with `node:assert`.
+- `node skills/goldberry-loop/scripts/selftest.mjs` runs `skills/goldberry-loop/tests/` (`core.mjs`, `browser.mjs`, `diff.mjs`, `eye.mjs`, `frame.mjs`) with `node:assert`.
 - Frame output is a contract: the header, the `loop … state=…` line, `run <id> -> …`, one `stage <name>: <exit> (<summary>)` per stage, then `VERDICT:`.
 - Every rule has a positive fixture (must flag) and a negative fixture (must not flag), under `skills/goldberry-loop/tests/fixtures/`.
 - Exit codes are asserted: 0 pass, 1 veto, 2 usage/manifest/environment, 3 parked.

@@ -78,7 +78,7 @@ stateDiagram-v2
 | `env-error` | 1 | `fix` | |
 | `env-error` | 2 | `env-error` | Still broken. |
 | `env-error` | 3 | `parked` | |
-| `parked` | any run without `--reset` | `parked` | The CLI refuses with exit 3 and does not run the frame. |
+| `parked` | any run without `--reset` | `parked` | The scripts refuse with exit 3 and does not run the frame. |
 | `parked` | `--reset` | `idle` | Human only. `frameCount` and attempt counters reset. |
 
 ## Alternative loop engines
