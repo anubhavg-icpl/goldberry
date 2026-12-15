@@ -7,7 +7,9 @@
  * Every check has a passing and a failing case. doctor.mjs runs as a child process in
  * temp projects that use the fake driver of fixtures/doctor/bin on PATH, the fake app of
  * fixtures/doctor/server.mjs and a fake pi; the last cases prove that a run writes nothing
- * into the project and that --dry-run probes nothing. Exit 0 = every case passed.
+ * into the project and that --dry-run probes nothing. The port cases run serve.mjs itself:
+ * an app is started only on a free port, never on one another process holds. Exit 0 = every
+ * case passed.
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -18,7 +20,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { checkNode } from "../scripts/doctor.mjs";
-import { isSimpleSelector, matchesSimpleSelector } from "../scripts/serve.mjs";
+import { DiffEnvError, assertPortFree, busyPort, httpText, isSimpleSelector, matchesSimpleSelector, portOwner, portStatus, startApp, waitUntilReady } from "../scripts/serve.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOCTOR = path.join(HERE, "..", "scripts", "doctor.mjs");
@@ -27,6 +29,8 @@ const BIN = path.join(FIXTURES, "bin");
 /** Nothing listens on port 1: the connection is refused at once. */
 const CLOSED = "http://127.0.0.1:1";
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How serve.mjs names the process holding a port: the platform's own tools say `pid N (node)`, or nothing does. */
+const OWNER = `(?:pid \\d+ \\(node\\)|another process)`;
 
 let passed = 0;
 const failed = [];
@@ -291,6 +295,74 @@ await test("serve: the simple-selector matcher reads id and class attributes in 
   assert.equal(matchesSimpleSelector(html, ".one-x"), true);
 });
 
+// --- port: an app is started only on a free port ------------------------------------------------
+
+await test("port: startApp refuses a port another process holds with the environment error naming the port and its owner, and never runs the start command; with app.startCommand null that server is the one waited for", async () => {
+  const occupier = await startFixtureApp();
+  try {
+    const port = Number(new URL(occupier.url).port);
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-doctor-port-"));
+    const start = () =>
+      startApp({
+        command: `${process.execPath} -e "require('node:fs').writeFileSync('started.txt', '')"`,
+        port,
+        cwd,
+        readyUrl: occupier.url,
+        readyPath: "/",
+        timeoutMs: 1000,
+      });
+    const error = await start().catch((e) => e);
+    assert.ok(error instanceof DiffEnvError, String(error));
+    assert.equal(
+      error.message,
+      `${busyPort(port, portOwner(port))}. Stop that process, or set app.startCommand to null in gold/manifest.json to test a server you start yourself.`,
+    );
+    assert.match(error.message, new RegExp(`^port ${port} is already in use by ${OWNER}: goldberry starts the app itself when app\\.startCommand is set`));
+    assert.equal(fs.existsSync(path.join(cwd, "started.txt")), false, "the start command was never spawned");
+    // app.startCommand null: the server the user started is adopted, as before
+    await waitUntilReady(occupier.url, 1000);
+  } finally {
+    await occupier.stop();
+  }
+});
+
+await test("port: a free port starts the app exactly as before, and stop() releases it: assertPortFree passes at once on the port an app was just stopped on", async () => {
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const app = await startApp({ command: `${process.execPath} ${path.join(FIXTURES, "server.mjs")} --port {port}`, port, cwd: FIXTURES, readyUrl: url, readyPath: "/", timeoutMs: 10000 });
+  assert.deepEqual(Object.keys(app).sort(), ["pid", "port", "stop", "url"]);
+  assert.ok(app.pid > 0);
+  assert.equal(app.url, `${url}/`);
+  assert.equal(app.port, port);
+  assert.equal((await httpText(`${url}/`)).status, 200);
+  assert.deepEqual(await portStatus(port, "127.0.0.1"), { free: false }, "the started app holds the port");
+  await app.stop();
+  await assertPortFree(port, "127.0.0.1");
+  assert.deepEqual(await portStatus(port, "127.0.0.1"), { free: true });
+  assert.equal(await httpText(`${url}/`), null, "nothing answers any more");
+});
+
+await test("app: with app.startCommand set doctor fails while another process holds the app port, naming the port, its owner and the fix, and judges no page; with it null the answering app passes", async () => {
+  const app = await startFixtureApp();
+  try {
+    const port = Number(new URL(app.url).port);
+    const held = doctor(project({ settings: { app: { baseUrl: app.url, startCommand: "node server.mjs --port {port}" } } }));
+    const a = held.check("app");
+    assert.equal(held.code, 2);
+    assert.equal(a.ok, false);
+    assert.equal(a.detail, busyPort(port, portOwner(port)));
+    assert.equal(a.fix, "stop that process, or set app.startCommand to null in gold/manifest.json to test a server you start yourself, then run doctor again");
+    assert.equal(held.check("ready"), undefined, "no page is judged while another process holds the port");
+    assert.deepEqual(held.checks.map((c) => c.name), ["node", "driver", "manifest", "app", "auth", "base"]);
+    assert.equal(held.summary, "doctor: 6 check(s), 1 failing");
+    const own = doctor(project({ settings: { app: { baseUrl: app.url, startCommand: null } } }));
+    assert.equal(own.check("app").detail, `${app.url}/ answers 200`);
+    assert.equal(own.code, 0, own.stderr);
+  } finally {
+    await app.stop();
+  }
+});
+
 // --- auth ----------------------------------------------------------------------------------------
 
 await test("auth: every storageState file must exist and, when settings.auth.maxAgeDays is set, be younger than that", () => {
@@ -391,7 +463,7 @@ await test("--dry-run lists the checks with what each would probe, writes nothin
     `would check node: v${process.versions.node} against 20`,
     "would check driver: /nonexistent/agent-browser --version",
     "would check manifest: gold/manifest.json parses and lists a page",
-    `would check app: GET ${CLOSED}/ (any status answers), else app.startCommand "node server.mjs --port {port}"`,
+    `would check app: port 1 on 127.0.0.1 free for app.startCommand "node server.mjs --port {port}" (goldberry starts the app itself)`,
     `would check ready: app.ready.selector "#app" in the HTML of ${CLOSED}/`,
     "would check auth: nothing (no role has a storageState)",
     "would check base: --base main resolves to a commit",
