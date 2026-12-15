@@ -1,6 +1,6 @@
 ---
 name: goldberry-eye
-description: Vision review of a change with `node gold/scripts/eye.mjs`: sends page screenshots and region crops to a vision model (GLM through the Pi CLI, optionally Claude as a second opinion) to flag clipping, truncation, overlap, misalignment, contrast and other visual defects, then confirms each flag against the DOM. Use when asked to "look at the screenshots", "review the UI visually", "does this look right", "check for clipped text or overlaps", or after `node gold/scripts/diff.mjs` shows changed pages. Findings are review items, never a pass.
+description: Vision review of a change with `node gold/scripts/eye.mjs` — sends page screenshots and region crops to a vision model (GLM through the Pi CLI, optionally Claude as a second opinion) to flag clipping, truncation, overlap, misalignment, contrast and other visual defects, then confirms each flag against the DOM. Use when asked to "look at the screenshots", "review the UI visually", "does this look right", "check for clipped text or overlaps", or after `node gold/scripts/diff.mjs` shows changed pages. Findings are review items, never a pass.
 license: MIT
 ---
 

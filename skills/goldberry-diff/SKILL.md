@@ -1,6 +1,6 @@
 ---
 name: goldberry-diff
-description: Runs a baseline-vs-candidate visual and API diff (`node gold/scripts/diff.mjs`) of a change: builds the base ref in a git worktree, captures pages and endpoints from both, and reads diff.json for broken pages, changed frozen pages, ARIA name losses and API changes. Use when asked to "diff screenshots", "visual regression", "what changed visually", "did the UI change", "compare to main", before calling `node gold/scripts/eye.mjs`, or when `node gold/scripts/check.mjs` passed but the look must be verified.
+description: Runs a baseline-vs-candidate visual and API diff (`node gold/scripts/diff.mjs`) of a change — builds the base ref in a git worktree, captures pages and endpoints from both, and reads diff.json for broken pages, changed frozen pages, ARIA name losses and API changes. Use when asked to "diff screenshots", "visual regression", "what changed visually", "did the UI change", "compare to main", before calling `node gold/scripts/eye.mjs`, or when `node gold/scripts/check.mjs` passed but the look must be verified.
 license: MIT
 ---
 

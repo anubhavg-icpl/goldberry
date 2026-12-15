@@ -23,27 +23,4 @@ jobs:
         with:
           node-version: 22
       - name: Lint skills
-        run: |
-          node <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
-          const root = 'skills';
-          const dirs = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory());
-          if (!dirs.length) { console.error('no skills found'); process.exit(1); }
-          const errors = [];
-          for (const d of dirs) {
-            const file = path.join(root, d.name, 'SKILL.md');
-            if (!fs.existsSync(file)) { errors.push(`${file}: missing`); continue; }
-            const text = fs.readFileSync(file, 'utf8');
-            const lines = text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
-            if (lines > 250) errors.push(`${file}: ${lines} lines (max 250)`);
-            if (!text.startsWith('---\n')) { errors.push(`${file}: no frontmatter`); continue; }
-            const end = text.indexOf('\n---', 4);
-            const fm = text.slice(4, end);
-            for (const key of ['name', 'description']) {
-              if (!new RegExp(`^${key}:\\s*\\S`, 'm').test(fm)) errors.push(`${file}: frontmatter lacks ${key}:`);
-            }
-          }
-          if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-          console.log(`ok: ${dirs.length} skills`);
-          EOF
+        run: node skills/goldberry-loop/tests/skills.mjs

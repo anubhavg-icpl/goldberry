@@ -1,6 +1,6 @@
 ---
 name: goldberry-loop
-description: Runs goldberry's autonomous loop with `node gold/scripts/frame.mjs` — the full frame (check -> diff -> eye -> report) in one run dir — and acts only on the state the scripts write to gold/loop.json (fix, env-error, parked, done). Use when asked to "loop", "run the full frame", "keep fixing until green", "autonomous", "nightly", "run goldberry until it passes", or to set up unattended CI. The agent never decides on its own whether to continue; the state file does.
+description: Runs goldberry's autonomous loop with `node gold/scripts/frame.mjs` — the full frame (check, diff, eye, report) in one run dir — and acts only on the state the scripts write to gold/loop.json (fix, env-error, parked, done). Use when asked to "loop", "run the full frame", "keep fixing until green", "autonomous", "nightly", "run goldberry until it passes", or to set up unattended CI. The agent never decides on its own whether to continue; the state file does.
 license: MIT
 ---
 

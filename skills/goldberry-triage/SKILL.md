@@ -1,6 +1,6 @@
 ---
 name: goldberry-triage
-description: Produces one honest MR comment from a full goldberry pipeline (check, diff, eye, report): a Karat line, a verdict, tables for regressions, slop and needs-review items with crop paths, skipped checks, parked items and what was NOT verified, under 40 lines. Use when CI finished, when asked to "write the review", "comment on the MR/PR", "summarise goldberry results", "triage the findings", or before requesting approval. Never approves its own change.
+description: Produces one honest MR comment from a full goldberry pipeline (check, diff, eye, report) with a Karat line, a verdict, tables for regressions, slop and needs-review items with crop paths, skipped checks, parked items and what was NOT verified, under 40 lines. Use the CI finished, when asked to "write the review", "comment on the MR/PR", "summarise goldberry results", "triage the findings", or before requesting approval. Never approves its own change.
 license: MIT
 ---
 
