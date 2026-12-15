@@ -125,6 +125,9 @@
       "gold/manifest.json",
       "gold/baselines/a11y-known.json"
     ],
+    "diff": {
+      "worstCase": true
+    },
     "attempts": {
       "max": 2
     }

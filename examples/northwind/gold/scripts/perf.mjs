@@ -20,6 +20,9 @@ export const PERF_DEFAULTS = { lcp: 2500, cls: 0.1, ttfb: 800, fcp: 1800, regres
 /** A control that moves less than this (in either axis) is load noise, unless the shift's value says otherwise. */
 export const MOVED_PX = 8;
 export const SHIFT_VALUE = 0.01;
+/** A regression needs the ratio and this much absolute change: two loads of one build differ by tens of ms (LCP, FCP, TTFB in ms, CLS unitless). */
+export const REGRESSION_MIN_MS = 100;
+export const REGRESSION_MIN_CLS = 0.05;
 
 /** Manifest settings.perf merged over the defaults. */
 export function perfSettings(settings) {
@@ -183,7 +186,7 @@ export function perfRules(baseline, candidate, perf, where = {}) {
         message: `${metric} ${cand}${unit} is over the budget of ${perf[metric]}${unit}`,
       });
     }
-    const minDelta = metric === "cls" ? 0.05 : 100;
+    const minDelta = metric === "cls" ? REGRESSION_MIN_CLS : REGRESSION_MIN_MS;
     if (base !== null && cand > base * perf.regressionRatio && cand - base > minDelta) {
       const unit = metric === "cls" ? "" : "ms";
       rules.push({

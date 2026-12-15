@@ -17,6 +17,19 @@ The app follows `gold/DESIGN.md`: one accent, hairline separators, flat surfaces
 glow, emoji or placeholder names. `?gbxp=nav:B` renders the sidebar variant B (experiment `nav`),
 `?fixture=empty` renders the alerts list empty (page state `alerts` / `empty`).
 
+## Known deviations from DESIGN.md
+
+- Sidebar 220 px instead of 240 px.
+- Gutters 32 px (desktop, tablet) and 16 px (mobile) instead of 24 px.
+- One breakpoint at 800 px instead of 640 and 1024: no icon rail, no off-canvas nav.
+- The current nav item has no 2 px left bar.
+- KPI tiles are two-up on mobile instead of one column.
+
+A deterministic check compares a build with its own base, so a page that has drifted from DESIGN.md
+passes as long as it stops changing. Whether a page matches DESIGN.md is judged by the eye stage
+(`--eye`, with a vision provider) and by a human reviewer; these five deviations stay in on purpose
+to show that limit.
+
 ## Prerequisites
 
 - Node >= 22 (the agent-browser launcher needs it; the scripts run on Node >= 20).
@@ -41,9 +54,15 @@ node gold/scripts/frame.mjs --base $BASE
 
 Expected last line: `VERDICT: PASS karat=24 run=<project>/gold/runs/<runId>`. check (lint, trace,
 a11y/axe), diff (screenshots, ARIA, the three APIs against a worktree of `$BASE`) and report all
-run; nothing is left listening afterwards.
+run; nothing is left listening afterwards. The example compares against a worktree of the base commit
+and ships no stored capture; `node gold/scripts/diff.mjs --base HEAD --save-baseline` writes the
+capture of that base commit under `gold/baselines/HEAD/`.
 
-The clean tree passes at 24K and still shows two or three `perf.cls-interactive-moved` warnings at mobile width, depending on load timing: the dashboard section always moves about 39 px after paint, and a form on the alerts or the settings page about 37 px. They are real layout shifts in the example app and stay in as a live demonstration of the rule.
+The example runs the worst-case data check (`diff.worstCase`): every page is captured once more with
+text about 2.5 times longer and 12-row lists, and a page that then overflows or cuts off text is
+reported as a warning.
+
+The clean tree is warning-free: nothing moves after first paint at any viewport, because the sidebar is static HTML and every container that fills after the fetch reserves the height its content renders to.
 
 ### 2. Five seeded regressions fail with their rule ids
 
@@ -58,17 +77,24 @@ errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`. T
 
 | Seeded regression | Files | Rule ids reported |
 | --- | --- | --- |
-| AI-slop copy: "Something went wrong" + the placeholder name "John Doe" | public/alerts.html | `slop.vague-error`, `slop.placeholder-name` |
-| The endpoint row button loses its accessible name (icon only, no aria-label) | public/app.js | `a11y.axe.button-name`, `diff.aria.name-loss` |
-| The dashboard's first KPI tile changes colour and position (dashboard is `frozen: true`) | public/styles.css | `diff.page.frozen-changed` |
-| `api/alerts.json` loses the field `notified` | api/alerts.json | `diff.api.field-removed` |
-| A 960px-wide alerts table overflows the mobile viewport | public/styles.css, public/alerts.html | `diff.page.horizontal-overflow` |
+| AI-slop copy: "Something went wrong" + the placeholder name "John Doe" | public/alerts.html | `slop.vague-error` (error), `slop.placeholder-name` (error) |
+| The endpoint row button loses its accessible name (icon only, no aria-label) | public/app.js | `a11y.axe.button-name` (error), `diff.aria.name-loss` (error) |
+| The dashboard's first KPI tile changes colour and position (dashboard is `frozen: true`) | public/styles.css | `diff.page.frozen-changed` (error) |
+| `api/alerts.json` loses the field `notified` | api/alerts.json | `diff.api.field-removed` (error) |
+| A 960px-wide alerts table overflows the mobile viewport | public/styles.css, public/alerts.html | `diff.page.horizontal-overflow` (error), `diff.page.dimension-change` (warn), `diff.page.worst-overflow` (warn) |
+
+In total the patched tree reports 16 errors, 8 warns and 14 infos. Every rule id that fires, with its
+severity and count: `slop.placeholder-name` (error, 1), `slop.vague-error` (error, 1),
+`a11y.axe.button-name` (error, 5), `diff.page.frozen-changed` (error, 3),
+`diff.page.horizontal-overflow` (error, 4), `diff.aria.name-loss` (error, 1),
+`diff.api.field-removed` (error, 1), `diff.page.dimension-change` (warn, 4),
+`diff.page.worst-overflow` (warn, 4), `diff.page.changed` (info, 5), `diff.aria.structure-changed` (info, 9).
 
 Pixel, overflow and axe findings appear once per affected page x viewport (and per state of
 the alerts page); `diff.aria.name-loss` is one finding per page and state that lists the viewports
 (`5 element(s) lost their accessible name (desktop, tablet, mobile): …`). `report.md` groups them. The warns and infos around them (`diff.page.dimension-change`,
-`diff.page.changed`, `diff.aria.structure-changed`) are consequences of the same regressions and
-never deduct.
+`diff.page.changed`, `diff.aria.structure-changed`, `diff.page.worst-overflow` from the 960px table)
+are consequences of the same regressions and never deduct.
 
 ### 3. Reverting the patch passes again
 
@@ -89,7 +115,7 @@ Every frame writes `gold/runs/<runId>/`:
 | check.json | check.mjs | guard, slop, openapi, trace, a11y, tests, bombadil: status, summary and findings per check |
 | a11y-result.json | a11y.mjs | the axe audit: visits, violations, fingerprints |
 | diff.json | diff.mjs | per page x viewport x state: pixel regions, document size, overflow flag, ARIA diff, perf; per endpoint: field diffs; experiment deltas |
-| capture.json, pages/, api/, crops/ | diff.mjs | the screenshots, ARIA snapshots and JSON of baseline and candidate, plus the annotated crops of every changed region |
+| capture.json, pages/, api/, crops/ | diff.mjs | the screenshots, ARIA snapshots and JSON of baseline and candidate, plus the annotated crops of every changed region and the `worst` screenshot (`<viewport>-light.worst.png`) of every candidate page |
 | eye.json | eye.mjs | the vision review per region (only with `--eye`) |
 | report.json, report.md | report.mjs | the Karat score, every deterministic finding with its fix, the review-only eye items |
 | triage-input.md | report.mjs | the findings in the form the fix step consumes |
@@ -99,19 +125,25 @@ Frame output (stderr) is one line per stage plus the result line of each script,
 the patched tree:
 
 ```
-[goldberry loop lp-20261215-090448-a67c52b2 frame 1/3. To finish: VERDICT: PASS from the script, never self-declared.]
-loop lp-20261215-090448-a67c52b2 frame 1/3 state=idle
-run 20261215-090448-631c -> gold/runs/20261215-090448-631c
-a11y: 20261215-090448-631c pages=12 violations=5 errors=5 warns=0
-check: 20261215-090448-631c karat=17 errors=7 warns=0 parked=0
+[goldberry loop lp-20261215-114115-385b8ac1 frame 1/3. To finish: VERDICT: PASS from the script, never self-declared.]
+loop lp-20261215-114115-385b8ac1 frame 1/3 state=idle
+run 20261215-114115-919a -> gold/runs/20261215-114115-919a
+▸ a11y: <node> <project>/gold/scripts/a11y.mjs --base <BASE>
+app ready at http://localhost:4173/ (pid 740319)
+a11y: 20261215-114115-919a pages=12 violations=5 errors=5 warns=0
+check: 20261215-114115-919a karat=17 errors=7 warns=0 parked=0
 stage check: 1 (7 errors)
-diff: 20261215-090448-631c pages=15 changed=11 broken=0 errors=9 warns=6 parked=0
-stage diff: 1 (9 errors, 6 warnings, 13 infos)
+app ready at http://localhost:3100/ (pid 740759)
+▸ capturing baseline from http://localhost:3100/
+app ready at http://localhost:4173/ (pid 741492)
+▸ capturing candidate from http://localhost:4173
+diff: 20261215-114115-919a pages=15 changed=12 broken=0 errors=9 warns=8 parked=0
+stage diff: 1 (9 errors, 8 warnings, 14 infos)
 stage eye: not run (--eye not given)
-report: 20261215-090448-631c karat=14 errors=16 warns=4 parked=0
+report: 20261215-114115-919a karat=14 errors=16 warns=8 parked=0
 stage report: 1 (karat 14/24)
-loop lp-20261215-090448-a67c52b2 state=fix: fix the findings in <project>/gold/runs/20261215-090448-631c/report.md, then run again (frame 2/3)
-VERDICT: FIX karat=14 run=<project>/gold/runs/20261215-090448-631c
+loop lp-20261215-114115-385b8ac1 state=fix: fix the findings in <project>/gold/runs/20261215-114115-919a/report.md, then run again (frame 2/3)
+VERDICT: FIX karat=14 run=<project>/gold/runs/20261215-114115-919a
 ```
 
 `gold/loop.json` holds the loop state (`idle|fix|env-error|parked|done`, frame count, history);

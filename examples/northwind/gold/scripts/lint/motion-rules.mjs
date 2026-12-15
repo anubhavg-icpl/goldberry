@@ -7,7 +7,7 @@
  * and the movement detector behind a11y.reduced-motion-absent.
  * Tailwind class and plain CSS are both read; `hover:` utilities only under Tailwind < 4 (v4 gates them itself).
  */
-import { findDecls, gradientCalls, layerDurations, mask, splitStops, toMs, toPx } from "./util.mjs";
+import { customProperties, findDecls, gradientCalls, layerDurations, mask, splitStops, toMs, toPx } from "./util.mjs";
 
 /** Movement properties of a11y.reduced-motion-absent (`all` is deliberately absent: a colour hover is not movement). */
 const MOVEMENT_PROPS = ["transform", "translate", "scale", "top", "left", "height", "filter"];
@@ -33,14 +33,14 @@ const SLOW_OK = /\b(?:modal|dialog|drawer|sheet|toast|overlay|menu)\w*/i;
 const LOADER = /\b(?:spin|loader|progress|pulse|shimmer|marquee)\b/i;
 const CUBIC = /cubic-bezier\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/g;
 const overshoots = (m) => [2, 4].some((n) => Number(m[n]) < -0.1 || Number(m[n]) > 1.1);
-/** [{ name, step, line, decls }] of the step blocks of every `@keyframes name` (`line` = the step's first declaration). */
+/** [{ name, step, decls }] of the step blocks of every `@keyframes name`. */
 function keyframeBlocks(ctx) {
   return ctx
     .blocks()
     .map((block) => {
       const keyframes = [...block.parents, block.selector].find((selector) => /^@keyframes\b/.test(selector));
       if (!keyframes) return null;
-      return { name: keyframes.replace(/^@keyframes\s+/, "").split(/\s+/)[0], step: block.selector.trim(), line: ctx.lineOf(block.declStart), decls: block.decls };
+      return { name: keyframes.replace(/^@keyframes\s+/, "").split(/\s+/)[0], step: block.selector.trim(), decls: block.decls, declStart: block.declStart };
     })
     .filter(Boolean);
 }
@@ -69,15 +69,6 @@ function keyframeNames(ctx) {
     declared: new Set(frames.map((frame) => frame.name)),
     movers: new Set(frames.filter((frame) => findDecls(frame.decls, MOVEMENT_PROPS).some((d) => isMovement(unprefix(d.name)))).map((frame) => frame.name)),
   };
-}
-
-/** `--x: <value>` custom properties of the file, so `transition: var(--x)` resolves. */
-function customProperties(ctx) {
-  const vars = new Map();
-  for (const block of ctx.blocks()) {
-    for (const m of block.decls.matchAll(/(?:^|[\s;])(--[\w-]+)\s*:\s*([^;{}]+)/g)) vars.set(m[1], m[2].trim());
-  }
-  return vars;
 }
 
 /** Whether a transition value animates a movement property (`var(--x)` is resolved through `vars`). */
@@ -249,18 +240,20 @@ export const scaleZero = {
       // a base `scale-0` that a state class opens (`data-[state=open]:scale-100`)
       if (TW_SCALE_TOGGLE.test(text) && /\bscale-(?:100|9\d)\b|data-\[state=/.test(text)) ctx.emit(line, "entrance from scale(0)");
     });
-    const frames = keyframeBlocks(ctx);
-    for (const frame of frames) {
-      const zero = /^(?:from|0%)$/.test(frame.step) && findDecls(frame.decls, ["transform", "scale"]).some((d) => SCALE_ZERO.test(d.value));
-      if (zero) ctx.emit(frame.line, `keyframes ${frame.name} starts at scale(0)`);
+    // the finding sits on the scale(0) declaration, whether the step block is written on one line or several
+    for (const frame of keyframeBlocks(ctx)) {
+      if (!/^(?:from|0%)$/.test(frame.step)) continue;
+      const zero = findDecls(frame.decls, ["transform", "scale"]).find((d) => SCALE_ZERO.test(d.value));
+      if (zero) ctx.emit(ctx.lineOf(frame.declStart + zero.index), `keyframes ${frame.name} starts at scale(0)`);
     }
     // a closed state (`transform: scale(0)`) that another rule opens: the class-toggle entrance
     for (const block of ctx.blocks()) {
       if ([...block.parents, block.selector].some((s) => /^@keyframes\b/.test(s))) continue;
-      if (!findDecls(block.decls, ["transform", "scale"]).some((d) => SCALE_ZERO.test(d.value))) continue;
+      const zero = findDecls(block.decls, ["transform", "scale"]).find((d) => SCALE_ZERO.test(d.value));
+      if (!zero) continue;
       const base = block.selector.trim().replace(/::?(?:before|after)$/g, "").trim();
       const opened = ctx.blocks().some((other) => other !== block && other.selector !== base && other.selector.replace(/::?(?:before|after)$/g, "").startsWith(base) && findDecls(other.decls, ["transform", "scale"]).some((d) => /scale\(\s*1(?:\.0+)?\s*\)|^\s*1\s*$/.test(d.value)));
-      if (opened) ctx.emit(ctx.lineOf(block.declStart), "closed state at scale(0), opened by a state class (entrance from zero)");
+      if (opened) ctx.emit(ctx.lineOf(block.declStart + zero.index), "closed state at scale(0), opened by a state class (entrance from zero)");
     }
   },
 };

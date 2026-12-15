@@ -16,11 +16,11 @@ index 280e476..daf5274 100644
 +  {"id":"al-1033","severity":"critical","endpoint":"db-primary","policy":"replica lag above 30 s","state":"resolved","age":"6h"}
  ]
 diff --git a/public/alerts.html b/public/alerts.html
-index e133db1..718c7f2 100644
+index af583ae..3141533 100644
 --- a/public/alerts.html
 +++ b/public/alerts.html
-@@ -12,8 +12,8 @@
-     <nav aria-label="Primary"><ul class="nav"></ul></nav>
+@@ -19,8 +19,8 @@
+     </nav>
    </aside>
    <main class="content">
 -    <div class="topbar"><h1>Alerts</h1><span class="env">production · eu-central-1</span></div>
@@ -30,7 +30,7 @@ index e133db1..718c7f2 100644
      <form class="toolbar" aria-label="Filter alerts">
        <div class="field"><label for="severity">Severity</label><select id="severity"><option>Any</option><option>Critical</option><option>Warning</option><option>Info</option></select></div>
        <div class="field"><label for="state">State</label><select id="state"><option>Open</option><option>Silenced</option><option>Resolved</option></select></div>
-@@ -22,7 +22,7 @@
+@@ -29,7 +29,7 @@
      </form>
      <section class="section" aria-labelledby="alerts-title">
        <h2 id="alerts-title">Open alerts</h2>
@@ -40,10 +40,10 @@ index e133db1..718c7f2 100644
            <colgroup>
              <col class="w18">
 diff --git a/public/app.js b/public/app.js
-index 2888197..86b93fd 100644
+index 677c1fd..b4170c9 100644
 --- a/public/app.js
 +++ b/public/app.js
-@@ -88,9 +88,9 @@
+@@ -66,9 +66,9 @@
      document.querySelector("#endpoint-rows").innerHTML = endpoints.map(function (e) {
        return (
          '<tr><td><code>' + e.name + "</code></td><td>" + e.region + '</td><td><span class="status ' + e.status + '">' + e.status +
@@ -56,10 +56,10 @@ index 2888197..86b93fd 100644
      }).join("");
    }
 diff --git a/public/styles.css b/public/styles.css
-index 554f9f8..c780297 100644
+index bb61163..2800644 100644
 --- a/public/styles.css
 +++ b/public/styles.css
-@@ -191,6 +191,16 @@ code {
+@@ -196,6 +196,16 @@ code {
    font-variant-numeric: tabular-nums;
  }
  
@@ -76,7 +76,7 @@ index 554f9f8..c780297 100644
  .kpi .hint {
    color: var(--muted);
    font-size: 12px;
-@@ -479,3 +489,12 @@ td code {
+@@ -491,3 +501,12 @@ td code {
    padding: 4px 8px;
    cursor: pointer;
  }

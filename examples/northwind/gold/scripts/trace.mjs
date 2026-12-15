@@ -392,12 +392,15 @@ export function runTrace(root, { failOn = "error", settings = null } = {}) {
   // trace.override-without-reason: an override that turns a rule off or lowers it and records no reason
   if (settings) {
     for (const o of ruleOverrides(settings).filter((entry) => entry.lowered && entry.reason === null)) {
-      // the two forms say what is missing: a bare string records nothing, an object has the slot for it
-      const [how, fix] = o.bare
-        ? ["as a bare string: no reason is recorded", `write the object form { "severity": "${o.severity}", "reason": "<why>", "by": "<name>", "review": "YYYY-MM" } for ${o.rule} in a gold-only change`]
-        : ["as an object without a reason", `add "reason": "<why>" (with "by" and "review") to settings.slop.rules.${o.rule} in a gold-only change`];
+      // the forms say what is missing: a bare string records nothing, an object has the slot for it; a boolean setting (`setting`) has none
+      const head = o.setting ? `${o.setting} turns ${o.rule} ${o.severity} (${o.default} by default)` : `slop.rules.${o.rule} is "${o.severity}" (${o.default} by default)`;
+      const [how, fix] = o.setting
+        ? ["and records no reason", `record the decision as a slop.rules override in the object form with a reason: { "${o.rule}": { "severity": "${o.severity}", "reason": "…", "by": "…" } }`]
+        : o.bare
+          ? ["as a bare string: no reason is recorded", `write the object form { "severity": "${o.severity}", "reason": "<why>", "by": "<name>", "review": "YYYY-MM" } for ${o.rule} in a gold-only change`]
+          : ["as an object without a reason", `add "reason": "<why>" (with "by" and "review") to settings.slop.rules.${o.rule} in a gold-only change`];
       findings.push(
-        finding("trace.override-without-reason", `gold/manifest.json:slop.rules.${o.rule}`, `slop.rules.${o.rule} is "${o.severity}" (${o.default} by default) ${how}`, {
+        finding("trace.override-without-reason", `gold/manifest.json:slop.rules.${o.rule}`, `${head} ${how}`, {
           file: "gold/manifest.json",
           severity: "warn",
           fix,

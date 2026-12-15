@@ -2,6 +2,14 @@
  * App lifecycle for the diff: start the candidate or baseline app from its
  * start command, wait until it is usable, stop the whole process tree.
  *
+ * When `app.startCommand` is set goldberry owns the app: every app it tests is
+ * one it started itself. The port is bound (node:net) right before the start
+ * command runs and released again for it; a port another process holds is a
+ * DiffEnvError naming the port and, when the platform's own tools say so, the
+ * process holding it. A server that is already listening is never used: a stale
+ * build on the same port would be captured with a confident verdict. (With
+ * `app.startCommand` null the server the user started is waited for instead.)
+ *
  * "Usable" is an HTTP answer (2xx/3xx) from `app.readyPath` and, when the
  * manifest sets `app.ready.text` or `app.ready.selector`, a page that shows
  * them: the first is looked up in the HTML the server sends, the second is
@@ -11,8 +19,9 @@
  * Every failure here is a DiffEnvError: the diff maps it to exit 2 with the
  * message `environment error: ...`.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { lookup } from "node:dns/promises";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { log } from "./common.mjs";
@@ -29,7 +38,11 @@ export class DiffEnvError extends Error {
 const POLL_MS = 250;
 const PROBE_TIMEOUT_MS = 2000;
 const KILL_GRACE_MS = 5000;
-const PORT_CLOSE_MS = 3000;
+/** stop(): how long the port is given to be released after the app is killed. */
+const PORT_CLOSE_MS = 5000;
+/** assertPortFree(): how long a busy port is given to be released (the previous stage's server may still be shutting down) before it is reported. */
+const PORT_RETRY_MS = 3000;
+const OWNER_TIMEOUT_MS = 2000;
 const OUTPUT_LINES = 30;
 
 /** `baseUrl + path` with the slash normalised (`http://x` + `/ready` -> `http://x/ready`). */
@@ -144,6 +157,97 @@ function isPortOpen(port, host) {
   return promise;
 }
 
+// ---------------------------------------------------------------------------
+// the port: bound before the app starts, never shared
+// ---------------------------------------------------------------------------
+
+/** Host of a URL as node:net takes it (the brackets of an IPv6 literal removed). */
+export function hostOf(url) {
+  return new URL(url).hostname.replace(/^\[|\]$/g, "");
+}
+
+/** Tries to bind `address:port`; null when it binds (and is closed again at once), else the error. */
+function bindOnce(port, address) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", (error) => resolve(error));
+    server.listen({ port, host: address }, () => server.close(() => resolve(null)));
+  });
+}
+
+/**
+ * Whether an app can start on `port` at `host`: { free: true }, { free: false }
+ * when something already listens there (every address `host` resolves to is
+ * tried: the readiness check may reach any of them), or { free: false, error }
+ * when `host` does not resolve. A bind refused for another reason (EACCES on a
+ * privileged port, an address this machine does not have) is no verdict: a
+ * connection decides whether something listens anyway.
+ */
+export async function portStatus(port, host) {
+  let addresses;
+  try {
+    addresses = await lookup(host, { all: true });
+  } catch (error) {
+    return { free: false, error };
+  }
+  let bindable = false;
+  for (const { address } of addresses) {
+    const error = await bindOnce(port, address);
+    if (!error) bindable = true;
+    else if (error.code === "EADDRINUSE") return { free: false };
+  }
+  return !bindable && (await isPortOpen(port, host)) ? { free: false } : { free: true };
+}
+
+/**
+ * The process listening on `port`, { pid, name }, as far as the platform's own
+ * tools say (`ss -ltnp`, else `lsof`); null when neither is installed or
+ * neither names it. Best effort: never an error.
+ */
+export function portOwner(port) {
+  const ss = spawnSync("ss", ["-ltnp"], { encoding: "utf8", timeout: OWNER_TIMEOUT_MS });
+  if (!ss.error) {
+    for (const line of ss.stdout.split("\n")) {
+      const [state, , , local, ...owner] = line.trim().split(/\s+/);
+      if (state !== "LISTEN" || local?.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
+      const m = /\("([^"]*)",pid=(\d+)/.exec(owner.join(" "));
+      if (m) return { pid: Number(m[2]), name: m[1] };
+    }
+  }
+  const lsof = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"], { encoding: "utf8", timeout: OWNER_TIMEOUT_MS });
+  if (!lsof.error) {
+    let pid = null;
+    for (const line of lsof.stdout.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      else if (line.startsWith("c") && pid !== null) return { pid, name: line.slice(1) };
+    }
+  }
+  return null;
+}
+
+/** The refusal of a busy port: the port, who holds it and why goldberry does not use it. PORT_FIX is what a human does about it. */
+export const busyPort = (port, owner) =>
+  `port ${port} is already in use by ${owner ? `pid ${owner.pid} (${owner.name})` : "another process"}: goldberry starts the app itself when app.startCommand is set, so it never tests a server it did not start`;
+export const PORT_FIX = "stop that process, or set app.startCommand to null in gold/manifest.json to test a server you start yourself";
+
+/**
+ * DiffEnvError unless an app can start on `port` at `host`. A busy port is given
+ * PORT_RETRY_MS to be released before it is reported, naming the port, the
+ * process holding it when the platform says so, and the two ways out.
+ */
+export async function assertPortFree(port, host) {
+  const deadline = Date.now() + PORT_RETRY_MS;
+  for (;;) {
+    const { free, error } = await portStatus(port, host);
+    if (error) throw new DiffEnvError(`port ${port} on ${host} cannot be bound for the app: ${error.message}`);
+    if (free) return;
+    if (Date.now() >= deadline) {
+      throw new DiffEnvError(`${busyPort(port, portOwner(port))}. ${PORT_FIX[0].toUpperCase()}${PORT_FIX.slice(1)}.`);
+    }
+    await sleep(POLL_MS / 5);
+  }
+}
+
 /** Port named in a URL, or `fallback` when the URL has none. */
 export function portOf(url, fallback) {
   const port = Number(new URL(url).port);
@@ -172,16 +276,6 @@ function signalGroup(pid, signal) {
   }
 }
 
-/** Waits until nothing accepts connections on the port any more; true when it is still open after `timeoutMs`. */
-async function portStaysOpen(port, host, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (!(await isPortOpen(port, host))) return false;
-    if (Date.now() >= deadline) return true;
-    await sleep(POLL_MS / 5);
-  }
-}
-
 /** Kills the spawned process group (shell + children); escalates to SIGKILL after a grace period. */
 async function killTree(child) {
   const alive = child.exitCode === null && child.signalCode === null;
@@ -196,6 +290,7 @@ async function killTree(child) {
  * Spawns the `{port}`-substituted start command (shell) and polls `readyUrl + readyPath`
  * until it answers 2xx/3xx and, when `ready` (settings.app.ready) sets `text` or
  * `selector`, until the page shows them. The app is stopped again when it never does.
+ * Nothing is started on a port another process holds: assertPortFree (DiffEnvError).
  *
  * @param {{ command: string, port: number, cwd: string, readyUrl: string, readyPath: string,
  *           timeoutMs: number, env?: NodeJS.ProcessEnv, ready?: { text?: string|null, selector?: string|null } }} opts
@@ -206,6 +301,8 @@ export async function startApp(opts) {
   const ready = readyKeys(opts.ready);
   assertSimpleSelector(ready);
   const url = joinUrl(readyUrl, readyPath);
+  const host = hostOf(url);
+  await assertPortFree(port, host);
   const child = spawn(command.replaceAll("{port}", String(port)), {
     shell: true,
     cwd,
@@ -229,12 +326,18 @@ export async function startApp(opts) {
     exited = { code, signal };
   });
 
-  // stop(), and the timeout path: kill the process tree and make sure the port is free again before the caller moves on
+  // stop(), and the timeout path: kill the process tree and wait for the port to be released, so the next stage never sees it lingering
   const stopApp = async () => {
     await killTree(child);
-    const host = new URL(url).hostname;
-    if (await portStaysOpen(port, host, PORT_CLOSE_MS)) {
-      log.warn(`port ${port} is still busy after stopping the app (pid ${child.pid}); another process is listening on it`);
+    const deadline = Date.now() + PORT_CLOSE_MS;
+    for (;;) {
+      const { free, error } = await portStatus(port, host);
+      if (free || error) return;
+      if (Date.now() >= deadline) {
+        log.warn(`port ${port} is still busy ${PORT_CLOSE_MS}ms after stopping the app (pid ${child.pid}); another process is listening on it`);
+        return;
+      }
+      await sleep(POLL_MS / 5);
     }
   };
   const started = () => ({ pid: child.pid, url, port, stop: stopApp });
@@ -268,6 +371,7 @@ export async function startApp(opts) {
 /**
  * Waits until an already-running app is usable on `url`: it answers 2xx/3xx and shows
  * the `ready` keys (settings.app.ready) when any are set; DiffEnvError when it never does.
+ * This is the app.startCommand null path: the server the user started.
  */
 export async function waitUntilReady(url, timeoutMs, ready) {
   const keys = readyKeys(ready);

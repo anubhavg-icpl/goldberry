@@ -164,8 +164,17 @@ const unquote = (value) => value.trim().replace(/^(["'`])([\s\S]*)\1$/, "$2");
  * [{ name, value, index }]. `value` keeps its text (quotes removed); `index` points at the property.
  * `multiline: true` lets a value run over several lines (`transition:\n  transform 200ms`).
  */
+const DECL_RES = new Map();
+/** The declaration regex of a property list (compiled once per list: findDecls runs hundreds of thousands of times over a large project). */
+const declRegex = (names, multiline) => {
+  const key = `${multiline}\n${names.join(",")}`;
+  let re = DECL_RES.get(key);
+  if (!re) DECL_RES.set(key, (re = new RegExp(`(^|[\\s;,{])(${cssNames(...names)})\\s*:\\s*(${STRING}|[^;{}${multiline ? "" : "\\n"}]+)`, "gi")));
+  return re;
+};
+
 export function findDecls(decls, names, { multiline = false } = {}) {
-  const re = new RegExp(`(^|[\\s;,{])(${cssNames(...names)})\\s*:\\s*(${STRING}|[^;{}${multiline ? "" : "\\n"}]+)`, "gi");
+  const re = declRegex(names, multiline);
   const out = [];
   for (const m of decls.matchAll(re)) out.push({ name: m[2].replace(/(?<!^)[A-Z]/g, "-$&").toLowerCase(), value: unquote(m[3]), index: m.index + m[1].length });
   return out;
@@ -265,14 +274,18 @@ export function hueOf(key) {
 
 // --- tags ----------------------------------------------------------------------
 
-/** Index of the `>` closing the tag opened at `start` (quotes and `{}` respected), or -1. */
-function tagEnd(structure, start) {
+/**
+ * Index of the `>` closing the tag opened at `start` (quotes and `{}` respected), or -1 when the tag never closes.
+ * `escapes: false` (HTML, Vue and Svelte templates): a backslash does not escape a quote, so `data-path="C:\"` is a closed value.
+ */
+export function tagEnd(structure, start, { escapes = true } = {}) {
   let quote = "";
   let depth = 0;
   for (let i = start; i < structure.length; i++) {
     const ch = structure[i];
     if (quote) {
-      if (ch === quote) quote = "";
+      if (escapes && ch === "\\") i++;
+      else if (ch === quote) quote = "";
     } else if (ch === '"' || ch === "'" || ch === "`") quote = ch;
     else if (ch === "{") depth++;
     else if (ch === "}") depth--;
@@ -316,6 +329,15 @@ export function tailwindMajor(root) {
   } catch {
     return null;
   }
+}
+
+/** `--x: <value>` custom properties of the file, so `transition: var(--x)` and `border-left-width: var(--x)` resolve. */
+export function customProperties(ctx) {
+  const vars = new Map();
+  for (const block of ctx.blocks()) {
+    for (const m of block.decls.matchAll(/(?:^|[\s;])(--[\w-]+)\s*:\s*([^;{}]+)/g)) vars.set(m[1], m[2].trim());
+  }
+  return vars;
 }
 
 /** `16px`, `1rem`, `-0.06em`, `2em` -> px (rem = 16 px, em = 16 px); null for anything else. */
@@ -474,8 +496,5 @@ export function uiTextSpans(code, { jsx = true } = {}) {
   return spans;
 }
 
-/** Indexes of the regex matches in `code` that lie inside a UI text span (see uiTextSpans). */
-export function matchesInUiText(code, re, options) {
-  const spans = uiTextSpans(code, options);
-  return [...code.matchAll(re)].filter((m) => spans.some(([from, to]) => m.index >= from && m.index < to));
-}
+/** Indexes of the regex matches in `code` that lie inside the UI text spans (see uiTextSpans). */
+export const inUiText = (spans, code, re) => [...code.matchAll(re)].filter((m) => spans.some(([from, to]) => m.index >= from && m.index < to));

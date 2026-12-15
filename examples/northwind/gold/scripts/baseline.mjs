@@ -4,8 +4,10 @@
  * Baseline: either a saved capture dir (--baseline DIR, with pages/ and api/ at
  * its top) or a git worktree of the base ref (created once, installCommand run
  * inside it, the baseline app started from it on ports.baseline for every pass).
- * Candidate: the running app at app.baseUrl, or app.startCommand on ports.candidate
- * when nothing listens there yet.
+ * Candidate: with app.startCommand set, the app goldberry starts itself on
+ * ports.candidate for every pass (startApp refuses a port another process holds:
+ * a server goldberry did not start is never used); with app.startCommand null, the
+ * running app at app.baseUrl.
  *
  * Every failure is a DiffEnvError (exit 2). Callers run `cleanup()` in a finally:
  * a failed diff never leaves a worktree or a spawned app behind.
@@ -15,7 +17,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { git, log } from "./common.mjs";
-import { DiffEnvError, httpStatus, joinUrl, portOf, startApp, waitUntilReady, withPort } from "./serve.mjs";
+import { DiffEnvError, joinUrl, portOf, startApp, waitUntilReady, withPort } from "./serve.mjs";
 
 /** Directory name of a saved baseline: anything but letters, digits, `.` `_` `-` becomes `-`. */
 export function sanitizeRef(ref) {
@@ -124,11 +126,10 @@ async function runInstall(command, cwd) {
  */
 export async function prepareCandidate({ root, settings }) {
   const url = settings.app.baseUrl;
-  const readyUrl = joinUrl(url, settings.app.readyPath);
   const command = settings.app.startCommand;
-  const listening = (await httpStatus(readyUrl)) !== null;
   let app = null;
-  if (command && !listening) {
+  // with a start command goldberry owns the candidate: it is always started (a busy port is startApp's environment error)
+  if (command) {
     return {
       kind: "spawned",
       url,
@@ -154,16 +155,8 @@ export async function prepareCandidate({ root, settings }) {
       },
     };
   }
-  try {
-    await waitUntilReady(readyUrl, settings.app.readyTimeoutMs, settings.app.ready);
-  } catch (error) {
-    if (!(error instanceof DiffEnvError)) throw error;
-    throw new DiffEnvError(
-      command
-        ? `${error.message} (app.startCommand is set, but port ${portOf(url, settings.ports.candidate)} is already busy)`
-        : error.message,
-    );
-  }
+  // app.startCommand is null: the server the user started is waited for and tested as it runs
+  await waitUntilReady(joinUrl(url, settings.app.readyPath), settings.app.readyTimeoutMs, settings.app.ready);
   return { kind: "running", url, async stop() {} };
 }
 

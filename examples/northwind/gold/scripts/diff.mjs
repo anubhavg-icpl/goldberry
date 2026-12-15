@@ -21,9 +21,16 @@
  *          diff.api.field-removed / type-changed / status-5xx / error-introduced / unreachable,
  *          diff.page.horizontal-overflow (when new), diff.page.clipped-content (when new)
  *   warn   diff.page.dimension-change, diff.page.horizontal-overflow (pre-existing),
- *          diff.page.clipped-content (pre-existing), perf.*
+ *          diff.page.clipped-content (pre-existing), perf.*,
+ *          diff.page.worst-overflow / worst-clipped (only with settings.diff.worstCase)
  *   info   diff.page.changed, diff.aria.structure-changed, diff.api.field-added /
  *          value-changed / status-changed / write-skipped, exp.delta, diff.no-baseline
+ * Worst case (settings.diff.worstCase, off by default): after its normal capture, a candidate
+ * page of the light theme gets long text and 12-row lists injected in place (one eval), is
+ * measured (one eval) and photographed (`*.worst.png`). An injected page wider than the viewport
+ * is diff.page.worst-overflow; text an element's box cuts off and hides (overflow hidden or
+ * clip: a scroll region is not clipping) is diff.page.worst-clipped. Both are warnings about
+ * the candidate's layout, whatever the baseline had.
  * diff.page.horizontal-overflow and diff.page.clipped-content name the element that
  * forces the width (the deepest one past the viewport edge that overflows its own
  * parent); clipped-content is for content past the edge that no scroll reaches
@@ -195,6 +202,9 @@ function dryRunReport(root, manifest, values) {
     lines.push(`  breakpoints: ${[...new Set(edges.map((v) => v.breakpoint))].join(", ")} -> ${edges.map((v) => `${v.name} (${v.width}x${v.height})`).join(", ")}`);
   }
   if (values["noise-mask"] === true) lines.push(`  --noise-mask: the baseline pages are captured a second time (${captures(selection.pages)} more)`);
+  if (settings.diff.worstCase === true) {
+    lines.push(`  worst case (settings.diff.worstCase): every candidate page of the light theme gets long text and 12-row lists injected, is measured (diff.page.worst-overflow, diff.page.worst-clipped) and captured as *.worst.png`);
+  }
   return lines.join("\n");
 }
 
@@ -509,7 +519,7 @@ async function captureTarget({ ctx, name, url, outDir, roles, variant, perf }) {
     if (selection.pages.length === 0) break;
     await withBrowser(ctx, `${name}-${role.id ?? "anon"}`, role.storageState, async (ab) => {
       for (const combo of pageCombos(selection, settings, [role])) {
-        record.pages.push(await capturePage({ ab, ctx, url, outDir, combo, variant, perf }));
+        record.pages.push(await capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCase: name === "candidate" && settings.diff.worstCase === true }));
       }
     });
   }
@@ -548,7 +558,7 @@ const dismissScript = (selector) => `(() => {
   }
 })()`;
 
-async function capturePage({ ab, ctx, url, outDir, combo, variant, perf }) {
+async function capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCase = false }) {
   const { settings } = ctx;
   const { page, viewport, theme, role, state } = combo;
   const suffix = variant?.suffix ?? "";
@@ -615,6 +625,15 @@ async function capturePage({ ab, ctx, url, outDir, combo, variant, perf }) {
       writeText(path.join(outDir, rel("aria.yml")), `${await ab.snapshot()}\n`);
       if (perfRaw) writeJson(path.join(outDir, rel("perf.json")), perfRaw);
       record.files = { png: rel("png"), annotated: rel("annotated.png"), aria: rel("aria.yml"), elements: rel("elements.json"), perf: perfRaw ? rel("perf.json") : null };
+      // worst case (opt-in), after everything of the normal capture: the page is changed in place and nothing above is repeated
+      if (worstCase && theme === "light") {
+        const injected = await ab.eval(`(${worstCaseInject})()`);
+        await ab.settle(WORST_SETTLE_MS);
+        const { worst } = await ab.eval(`(${indexElements})(${JSON.stringify(WORST_CLIPPED_LIMIT)})`);
+        record.worst = { ...injected, ...worst };
+        await ab.screenshot({ path: path.join(outDir, rel("worst.png")), fullPage: true });
+        record.files.worst = rel("worst.png");
+      }
     }
   } catch (error) {
     if (error instanceof BrowserEnvError || error instanceof ConfigError) throw error;
@@ -778,9 +797,10 @@ function snapToElements(regions) {
  * the contract's elements index, the document dimensions, the overflow flag, the
  * elements that force the page wider than the viewport (offenders) and the clipped flag
  * (an offender no scroll reaches: an ancestor hides its overflow-x and the document
- * itself does not scroll).
+ * itself does not scroll). With `clippedLimit` (the worst-case measurement) the result also
+ * has `worst`: { overflowPx, widest, clipped } for the page as it is now, injected or not.
  */
-function indexElements() {
+function indexElements(clippedLimit) {
   const SELECTOR = "a, button, input, select, textarea, [role], h1, h2, h3, h4, h5, h6, img, label, table, [data-testid]";
   const INPUT_ROLES = {
     button: "button", submit: "button", reset: "button", image: "button",
@@ -945,7 +965,7 @@ function indexElements() {
         clipped: !overflow && hidesX(clipper),
       };
     });
-  return {
+  const measured = {
     elements,
     width: doc.scrollWidth,
     height: doc.scrollHeight,
@@ -954,6 +974,136 @@ function indexElements() {
     clipped: offenders.some((o) => o.clipped),
     offenders,
   };
+  // Worst case (clippedLimit given): the page as it is now, injected or not. overflowPx: how far
+  // the document scrolls sideways; widest: the visible element that makes it scroll, the one
+  // whose box or text reaches furthest past the viewport among those no ancestor clips or scrolls
+  // on the x axis (the deepest one when several tie), null when the document does not scroll;
+  // clipped: the `clippedLimit` worst elements whose own box cuts their text (overflow not
+  // and unreachable on an axis: overflow hidden or clip there, and more content than the box) by
+  // clipped pixels, the deepest only when one contains another. A scroll region (overflow auto or
+  // scroll) is the responsive pattern, not clipping: it is never listed.
+  if (clippedLimit === undefined) return measured;
+  const shown = (el, style) => style.visibility !== "hidden" && style.opacity !== "0";
+  const worst = { overflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth), widest: null, clipped: [] };
+  if (worst.overflowPx > 1) {
+    // an ancestor that clips or scrolls on the x axis takes the overflow of what is inside it: that never makes the document scroll
+    const clippedByAncestor = (el) => {
+      for (let cur = el.parentElement; cur && cur !== doc; cur = cur.parentElement) if (getComputedStyle(cur).overflowX !== "visible") return true;
+      return false;
+    };
+    const past = [];
+    for (const el of all) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const style = getComputedStyle(el);
+      if (!shown(el, style) || clippedByAncestor(el)) continue;
+      // an element that does not clip reaches as far as the content that runs out of its box
+      const right = style.overflowX === "visible" ? Math.max(rect.right, rect.left + el.scrollWidth) : rect.right;
+      if (right > doc.clientWidth + 1) past.push({ el, rect, right });
+    }
+    // `all` is in document order and a parent comes before its children: the last of the furthest is a deepest one
+    const furthest = Math.max(...past.map((p) => p.right));
+    const best = past.filter((p) => p.right >= furthest - 0.5).pop();
+    if (best) {
+      worst.widest = {
+        selector: selectorFor(best.el),
+        tag: best.el.localName,
+        text: clean(best.el.innerText).slice(0, 80),
+        rect: { x: Math.round(best.rect.x + scrollX), y: Math.round(best.rect.y + scrollY), width: Math.round(best.rect.width), height: Math.round(best.rect.height) },
+        right: Math.round(best.right + scrollX),
+        past: Math.round(best.right - doc.clientWidth),
+      };
+    }
+  }
+  const cuts = [];
+  const CUTS = ["hidden", "clip"];
+  for (const el of all) {
+    const style = getComputedStyle(el);
+    const x = CUTS.includes(style.overflowX) && el.scrollWidth > el.clientWidth + 1 ? el.scrollWidth - el.clientWidth : 0;
+    const y = CUTS.includes(style.overflowY) && el.scrollHeight > el.clientHeight + 1 ? el.scrollHeight - el.clientHeight : 0;
+    if ((x > 0 || y > 0) && shown(el, style) && clean(el.innerText)) cuts.push({ el, style, x, y });
+  }
+  worst.clipped = cuts
+    .filter((cut) => !cuts.some((other) => other !== cut && cut.el.contains(other.el)))
+    .map((cut) => ({
+      selector: selectorFor(cut.el),
+      tag: cut.el.localName,
+      text: clean(cut.el.innerText).slice(0, 40),
+      overflowX: cut.style.overflowX,
+      overflowY: cut.style.overflowY,
+      scrollWidth: cut.el.scrollWidth,
+      clientWidth: cut.el.clientWidth,
+      scrollHeight: cut.el.scrollHeight,
+      clientHeight: cut.el.clientHeight,
+      clippedPx: cut.x * cut.el.clientHeight + cut.y * cut.el.clientWidth,
+    }))
+    .sort((a, b) => b.clippedPx - a.clippedPx || a.selector.localeCompare(b.selector))
+    .slice(0, clippedLimit);
+  return { ...measured, worst };
+}
+
+// ---------------------------------------------------------------------------
+// In-page script: the worst case
+// ---------------------------------------------------------------------------
+
+/** Settle time between the injection and its measurement; how many clipped elements become findings. */
+const WORST_SETTLE_MS = 150;
+const WORST_CLIPPED_LIMIT = 10;
+
+/**
+ * Runs inside the page (serialised with toString()): lengthens the text and pads the lists of the
+ * page in place. -> { injectedTexts, clonedRows }.
+ * Text: every text node of a visible element (1 to 80 characters, not in pre, code, script,
+ * style, textarea, [contenteditable] or [data-gb-skip-worst]) is its own words repeated until it
+ * is at least 2.5 times as long and at least 28 characters; no node is touched twice. Rows:
+ * every `table tbody` with fewer than 12 rows and every ul/ol with 1 to 11 direct li children
+ * gets its last row / item cloned until it has 12 (ids removed from the clones).
+ */
+function worstCaseInject() {
+  const MIN_LENGTH = 28;
+  const RATIO = 2.5;
+  const ROWS = 12;
+  const SKIP = "pre, code, script, style, textarea, [contenteditable], [data-gb-skip-worst]";
+  const visible = (el) => {
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none" && el.getClientRects().length > 0;
+  };
+  let injectedTexts = 0;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el || el.closest(SKIP) || !visible(el)) continue;
+    const text = node.nodeValue.replace(/\s+/g, " ").trim();
+    if (text.length < 1 || text.length > 80) continue;
+    const words = text.split(" ");
+    const target = Math.max(text.length * RATIO, MIN_LENGTH);
+    const out = [];
+    do {
+      out.push(...words);
+    } while (out.join(" ").length < target);
+    node.nodeValue = `${/^\s*/.exec(node.nodeValue)[0]}${out.join(" ")}${/\s*$/.exec(node.nodeValue)[0]}`;
+    injectedTexts += 1;
+  }
+  let clonedRows = 0;
+  const pad = (parent, selector) => {
+    const items = parent.querySelectorAll(selector);
+    const last = items[items.length - 1];
+    for (let i = items.length; i < ROWS; i += 1) {
+      const clone = last.cloneNode(true);
+      clone.removeAttribute("id");
+      clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+      parent.appendChild(clone);
+      clonedRows += 1;
+    }
+  };
+  for (const body of document.querySelectorAll("table tbody")) {
+    if (body.querySelectorAll(":scope > tr").length > 0) pad(body, ":scope > tr");
+  }
+  for (const list of document.querySelectorAll("ul, ol")) {
+    const items = list.querySelectorAll(":scope > li").length;
+    if (items > 0) pad(list, ":scope > li");
+  }
+  return { injectedTexts, clonedRows };
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,6 +1249,16 @@ function comparePages({ ctx, pass, variant, base, cand }) {
         fix: `Let the wide element shrink or wrap, or give it its own scroll container (a wrapper with overflow-x: auto); take overflow-x: hidden off ${clippers.join(", ")} so nothing is cut off.`,
       });
     }
+    // 3c. worst case (settings.diff.worstCase): the candidate with injected long text and 12-row
+    // lists, in the light theme. Warnings about the layout as it is: not compared with the baseline.
+    if (c.worst) {
+      page.worst = c.worst;
+      const { worst } = c;
+      if (worst.overflowPx > 1) {
+        add("diff.page.worst-overflow", worstOverflowMessage(worst, c.clientWidth), { severity: "warn", fix: WORST_OVERFLOW_FIX });
+      }
+      for (const cut of worst.clipped) add("diff.page.worst-clipped", worstClippedMessage(cut), { severity: "warn", fix: WORST_CLIPPED_FIX });
+    }
     // 4. pixels and dimensions
     const frozen = ctx.manifest.pages.find((p) => p.id === c.page)?.frozen === true;
     page.frozen = frozen;
@@ -1177,6 +1337,34 @@ function comparePages({ ctx, pass, variant, base, cand }) {
 
 const nameLossMessage = (viewports, lines) =>
   `${lines.length} element(s) lost their accessible name${viewports.length ? ` (${viewports.join(", ")})` : ""}: ${lines.join("; ")}`;
+
+/**
+ * `page is 130px wider than the viewport with long text and 12-row lists (scrollWidth 520 > clientWidth 390): #save "Save Save …": right edge 520px, 130px past the 390px viewport`.
+ * When the box itself fits and its text runs out of it: `… .brand "Northwind Console …": text runs to 494px, 104px past the 390px viewport`.
+ */
+function worstOverflowMessage(worst, clientWidth) {
+  const widest = worst.widest;
+  const named = widest
+    ? `: ${widest.right > widest.rect.x + widest.rect.width ? describeRunout(widest, clientWidth) : describeOffender(widest, clientWidth)}`
+    : "";
+  return `page is ${worst.overflowPx}px wider than the viewport with long text and 12-row lists (scrollWidth ${clientWidth + worst.overflowPx} > clientWidth ${clientWidth})${named}`;
+}
+
+/** `.brand "Northwind Console Northwind Console": text runs to 494px, 104px past the 390px viewport` (the element's box fits; its content does not). */
+function describeRunout(widest, clientWidth) {
+  return `${widest.selector}${widest.text ? ` "${widest.text}"` : ""}: text runs to ${widest.right}px, ${widest.past}px past the ${clientWidth}px viewport`;
+}
+
+/** `#title "Invoices Invoices Invoices Invoices": its text is cut off by its own box (overflow-x: hidden; scrollWidth 420 > clientWidth 120; 8,400 px outside the box)`. */
+function worstClippedMessage(cut) {
+  const axes = [];
+  if (cut.scrollWidth > cut.clientWidth + 1) axes.push(`overflow-x: ${cut.overflowX}; scrollWidth ${cut.scrollWidth} > clientWidth ${cut.clientWidth}`);
+  if (cut.scrollHeight > cut.clientHeight + 1) axes.push(`overflow-y: ${cut.overflowY}; scrollHeight ${cut.scrollHeight} > clientHeight ${cut.clientHeight}`);
+  return `${cut.selector} "${cut.text}": its text is cut off by its own box (${axes.join("; ")}; ${cut.clippedPx.toLocaleString("en-US")} px outside the box)`;
+}
+
+const WORST_OVERFLOW_FIX = "Let the element shrink or wrap (min-width: 0, flex-wrap, max-width: 100%, word-break) so the page fits the viewport with long labels and 12 rows.";
+const WORST_CLIPPED_FIX = "Let the text wrap or truncate with an ellipsis on purpose (text-overflow: ellipsis), or let the box grow; a box that hides its text hides real data too.";
 
 const FROZEN_FIX = {
   fix: "A human approved this page (frozen: true). Revert the change, or get the new design approved in a gold-only change.",

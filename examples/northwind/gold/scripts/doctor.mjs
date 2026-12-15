@@ -15,8 +15,9 @@
  *   driver    the agent-browser the scripts spawn (settings.browser.binary, else
  *             $GOLDBERRY_AGENT_BROWSER, else agent-browser on PATH) answers --version
  *   manifest  gold/manifest.json parses and lists a page
- *   app       something answers at app.baseUrl + app.readyPath (GET, any status),
- *             or app.startCommand is set and will start the app
+ *   app       with app.startCommand set: the app port is free, since goldberry
+ *             starts the app itself and never tests a server it did not start;
+ *             with it null: something answers at app.baseUrl + app.readyPath (GET, any status)
  *   ready     while the app answers: app.readyPath answers 2xx/3xx and the page
  *             shows app.ready.text / matches app.ready.selector (#id, .class or
  *             tag only: there is no DOM parser); without the keys the answer is enough
@@ -36,7 +37,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ConfigError, DEFAULT_SETTINGS, EXIT, color, fail, loadManifest, log, parseArgs } from "./common.mjs";
 import { BrowserEnvError, checkVersion, resolveBinary } from "./ab.mjs";
-import { httpText, isSimpleSelector, joinUrl, readyKeys, readyProblem } from "./serve.mjs";
+import { PORT_FIX, busyPort, hostOf, httpText, isSimpleSelector, joinUrl, portOf, portOwner, portStatus, readyKeys, readyProblem } from "./serve.mjs";
 import { getProvider } from "./vision/providers-index.mjs";
 import { CLAUDE_INSTALL_HINT } from "./vision/providers-claude.mjs";
 import { PI_INSTALL_HINT } from "./vision/providers-pi.mjs";
@@ -56,7 +57,8 @@ const SPEC = {
   name: "doctor",
   summary: [
     "One read-only answer to \"is this project worth driving?\": node, the browser driver, gold/manifest.json,",
-    "the app and its app.ready keys, the auth files, the base ref and (with --eye) the vision provider.",
+    "the app (a free port to start it, or an answer when you start it yourself) and its app.ready keys, the auth files,",
+    "the base ref and (with --eye) the vision provider.",
     "Never writes, never starts or installs anything; run it first whenever a run looks wrong.",
   ].join("\n"),
   flags: {
@@ -124,7 +126,22 @@ function checkManifest(root, { manifest, error }) {
   return ok("manifest", `${file} parses: ${manifest.pages.length} page(s), ${manifest.roles.length} role(s), ${manifest.endpoints.length} endpoint(s)`);
 }
 
-/** `page` is what app.baseUrl + app.readyPath answered ({ status, text }) or null. */
+/**
+ * With app.startCommand set goldberry starts the app itself, so the app port must
+ * be free: the `app` failure when another process holds it or it cannot be bound,
+ * else null. With app.startCommand null the server the user started is waited for,
+ * so nothing is checked here.
+ */
+async function checkAppPort(settings) {
+  if (!settings.app.startCommand) return null;
+  const port = portOf(settings.app.baseUrl, settings.ports.candidate);
+  const { free, error } = await portStatus(port, hostOf(settings.app.baseUrl));
+  if (free) return null;
+  if (error) return bad("app", `port ${port} cannot be bound for the app: ${error.message}`, `change the port in gold/manifest.json so goldberry can bind it, then run doctor again`);
+  return bad("app", busyPort(port, portOwner(port)), `${PORT_FIX}, then run doctor again`);
+}
+
+/** `page` is what app.baseUrl + app.readyPath answered ({ status, text }) or null; called only while the app port is free (checkAppPort). */
 function checkApp(settings, page) {
   const url = joinUrl(settings.app.baseUrl, settings.app.readyPath);
   if (page) return ok("app", `${url} answers ${page.status}`);
@@ -267,8 +284,10 @@ export async function runDoctor({ root = process.cwd(), base, eye = false } = {}
   const results = [checkNode(), checkDriver(root, settings), checkManifest(root, loaded)];
   const skipped = [];
   if (loaded.manifest) {
-    const page = await httpText(joinUrl(settings.app.baseUrl, settings.app.readyPath));
-    results.push(checkApp(settings, page), ...checkReady(settings, page), checkAuth(root, loaded.manifest, settings));
+    // while another process holds the app port nothing is asked of it: no page is judged
+    const held = await checkAppPort(settings);
+    const page = held ? null : await httpText(joinUrl(settings.app.baseUrl, settings.app.readyPath));
+    results.push(...(held ? [held] : [checkApp(settings, page), ...checkReady(settings, page)]), checkAuth(root, loaded.manifest, settings));
   } else {
     skipped.push(...["app", "ready", "auth"], ...(base === undefined ? ["base"] : []));
   }
@@ -285,6 +304,9 @@ function dryRunPlan(root, manifest, base, eye) {
   const file = shown(path.relative(root, manifest.path));
   const url = joinUrl(settings.app.baseUrl, settings.app.readyPath);
   const binary = settings.browser.binary === DEFAULT_SETTINGS.browser.binary ? process.env.GOLDBERRY_AGENT_BROWSER || "agent-browser" : settings.browser.binary;
+  const app = settings.app.startCommand
+    ? `port ${portOf(settings.app.baseUrl, settings.ports.candidate)} on ${hostOf(settings.app.baseUrl)} free for app.startCommand ${JSON.stringify(settings.app.startCommand)} (goldberry starts the app itself)`
+    : `GET ${url} (any status answers)`;
   const ready = readyKeys(settings.app.ready);
   const roles = manifest.roles.filter((role) => role.storageState);
   return [
@@ -292,7 +314,7 @@ function dryRunPlan(root, manifest, base, eye) {
     `would check node: v${process.versions.node} against ${MIN_NODE}`,
     `would check driver: ${binary} --version`,
     `would check manifest: ${file} parses and lists a page`,
-    `would check app: GET ${url} (any status answers), else app.startCommand ${settings.app.startCommand ? JSON.stringify(settings.app.startCommand) : "(not set)"}`,
+    `would check app: ${app}`,
     `would check ready: ${ready ? `${describeReady(ready)} in the HTML of ${url}` : `only the HTTP answer of ${url} (app.ready.text and app.ready.selector are not set)`}`,
     `would check auth: ${roles.length ? roles.map((role) => `${role.storageState} (role ${role.id})`).join(", ") : "nothing (no role has a storageState)"}`,
     `would check base: ${base !== undefined ? `--base ${base} resolves to a commit` : `settings.baseline.ref "${settings.baseline.ref}" or origin/main resolves to a commit`}`,

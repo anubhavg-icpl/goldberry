@@ -82,7 +82,8 @@ export const defaultGradient = {
   },
 };
 
-const GRID_LAYER = /\blinear-gradient\([^)\]]*1px\s*[,_]\s*transparent[_\s]+1px/g;
+/** One hairline layer `linear-gradient(<colour> 1px, transparent 1px)`: the colour may be a function (`rgba(…)`, `hsl(…)`). */
+const GRID_LAYER = /\blinear-gradient\((?:[^()\]]|\([^()\]]*\))*?1px\s*[,_]\s*transparent[_\s]+1px/g;
 
 /** Two hairline `linear-gradient(… 1px, transparent 1px)` layers with a background-size: the graph-paper background (mechanism from pbakaus/impeccable, Apache-2.0). */
 export const gridBackground = {
@@ -94,8 +95,9 @@ export const gridBackground = {
       if ((text.match(GRID_LAYER) ?? []).length >= 2 && /bg-\[\s*size:|\[?\s*background-size\s*:/.test(text)) ctx.emit(line, "grid-line background");
     });
     for (const block of ctx.blocks()) {
-      const layers = findDecls(block.decls, ["background", "background-image"]).flatMap((d) => d.value.match(GRID_LAYER) ?? []);
-      if (layers.length >= 2 && findDecls(block.decls, ["background-size"]).length > 0) ctx.emit(ctx.lineOf(block.declStart), "grid-line background");
+      // the gradient may run over several lines; the finding sits on the declaration, not the selector
+      const background = findDecls(block.decls, ["background", "background-image"], { multiline: true }).find((d) => (d.value.match(GRID_LAYER) ?? []).length >= 2);
+      if (background && findDecls(block.decls, ["background-size"]).length > 0) ctx.emit(ctx.lineOf(block.declStart + background.index), "grid-line background");
     }
   },
 };

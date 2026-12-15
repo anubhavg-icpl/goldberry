@@ -8,8 +8,15 @@
 </head>
 <body data-page="endpoints">
   <aside class="sidebar">
-    <p class="brand"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="2" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>Northwind Console</p>
-    <nav aria-label="Primary"><ul class="nav"></ul></nav>
+    <p class="brand"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="2" y="2" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg><span class="brand-name">Northwind Console</span></p>
+    <nav aria-label="Primary">
+      <ul class="nav">
+        <li><a href="/">Dashboard<small>Fleet health at a glance</small></a></li>
+        <li><a href="/alerts">Alerts<small>Open and silenced alerts</small><span class="count"></span></a></li>
+        <li><a href="/endpoints" aria-current="page">Endpoints<small>Registered probes</small></a></li>
+        <li><a href="/settings">Settings<small>Workspace preferences</small></a></li>
+      </ul>
+    </nav>
   </aside>
   <main class="content">
     <div class="topbar"><h1>Endpoints</h1><span class="env">production · eu-central-1</span></div>

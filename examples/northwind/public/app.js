@@ -1,4 +1,4 @@
-/* Northwind Console: renders the sidebar and the data of the current page. */
+/* Northwind Console: renders the data of the current page. The sidebar is static HTML. */
 (function () {
   "use strict";
 
@@ -7,13 +7,6 @@
   var navB = variant[0] === "nav" && variant[1] === "B";
   var fixture = (document.querySelector('meta[name="gb-fixture"]') || {}).content || null;
   var page = document.body.getAttribute("data-page");
-
-  var NAV = [
-    { href: "/", label: "Dashboard", id: "dashboard", detail: "Fleet health at a glance" },
-    { href: "/alerts", label: "Alerts", id: "alerts", detail: "Open and silenced alerts", count: true },
-    { href: "/endpoints", label: "Endpoints", id: "endpoints", detail: "Registered probes" },
-    { href: "/settings", label: "Settings", id: "settings", detail: "Workspace preferences" }
-  ];
 
   function getJSON(url) {
     return fetch(url).then(function (res) {
@@ -25,21 +18,6 @@
   function showError() {
     var box = document.querySelector(".error");
     if (box) box.setAttribute("data-show", "true");
-  }
-
-  function renderNav() {
-    var list = document.querySelector(".nav");
-    list.innerHTML = NAV.map(function (item) {
-      var current = item.id === page;
-      return (
-        '<li><a href="' + item.href + '"' + (current ? ' aria-current="page"' : "") + ">" +
-        item.label +
-        (navB ? "<small>" + item.detail + "</small>" : "") +
-        (item.count ? '<span class="count"></span>' : "") +
-        "</a></li>"
-      );
-    }).join("");
-    if (navB) document.querySelector(".sidebar").setAttribute("data-variant", "B");
   }
 
   function kpi(label, value, hint) {
@@ -103,7 +81,10 @@
     });
   }
 
-  renderNav();
+  // The nav is static HTML in every page: rendered here it would be injected after the first paint
+  // and push the content down where the sidebar stacks above it (below 800px).
+  if (navB) document.querySelector(".sidebar").setAttribute("data-variant", "B");
+
   getJSON("/api/alerts.json")
     .then(function (alerts) {
       // the count slot is already there (1ch wide): filling it does not move anything

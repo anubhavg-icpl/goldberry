@@ -5,8 +5,9 @@
  * for a human; the render-based diff.aria.name-loss stays the veto.
  *
  *   removedSignals(removed, added, file) -> [{ line, message, snippet }]
- *   `removed` / `added` = [{ line, text }] from changed-lines.mjs (`added` may pool the `+` lines of
- *   files the change set adds); `line` is the removed line's number in the file at base.
+ *   `removed` / `added` = [{ line, text }] from changed-lines.mjs; `added` is the pool of the `+` lines of
+ *   every changed file (a component moved to a new file carries its label there); `line` is the removed
+ *   line's number in the file at base, and `file` (the removed lines' file) decides how comments are read.
  */
 import { mask } from "./util.mjs";
 

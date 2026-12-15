@@ -55,10 +55,10 @@ export const roleWithoutKeyboard = {
   },
 };
 
-// `maximum-scale=1`, `maximum-scale = 1.00`, `user-scalable=0|no`; the Next.js viewport export `maximumScale: 1, userScalable: false`
-// (`maximumScale` only inside a `viewport` object: a map or a chart may have a scale of its own)
+// `maximum-scale=1`, `maximum-scale = 1.00`, `maximum-scale=${1}` (a template literal), `user-scalable=0|no`; the Next.js
+// viewport export `maximumScale: 1, userScalable: false` (`maximumScale` only inside a `viewport` object: a map or a chart may have a scale of its own)
 const ZOOM_DISABLED =
-  /\bmaximum-scale\s*=\s*["']?1(?:\.0+)?(?![\d.])|\buser-scalable\s*=\s*["']?(?:0|no)\b|\buserScalable\s*:\s*false\b|\bviewport\s*[:=]\s*\{[^}]*\bmaximumScale\s*:\s*1(?:\.0+)?(?![\d.])/;
+  /\bmaximum-scale\s*=\s*(?:["']|["']?\$\{\s*)?1(?:\.0+)?(?![\d.])|\buser-scalable\s*=\s*["']?(?:0|no)\b|\buserScalable\s*:\s*false\b|\bviewport\s*[:=]\s*\{[^}]*\bmaximumScale\s*:\s*1(?:\.0+)?(?![\d.])/;
 
 export const viewportZoomDisabled = {
   id: "a11y.viewport-zoom-disabled",
@@ -96,9 +96,15 @@ export const userSelectNoneBody = {
 
 const SMALL_TEXT = /(?<![\w-])text-(?:xs|sm)\b|(?<![\w-])text-\[\s*([\d.]+(?:px|rem|em))\s*\]/g;
 const BASE_TEXT = /(?<![\w-])text-(?:base|lg|xl|[2-9]xl)\b/;
-const FORM_CONTROL = /\b(?:input|textarea|select)\b/i;
-const PSEUDO_OR_CLASS = /::?[\w-]+(\([^)]*\))?|\.[\w-]|\[[^\]]*type=["']?(?:submit|button|reset|checkbox|radio|range|file|color|hidden|image)["']?[^\]]*\]/;
+const FORM_CONTROL = /^(?:input|textarea|select)(?![\w-])/i;
 const NON_TEXT_INPUT = /\btype\s*=\s*["'`]?(?:checkbox|radio|range|submit|button|reset|file|color|hidden|image)\b/i;
+/** The last compound selector of each comma part: `.form textarea:focus, input` -> ["textarea:focus", "input"]. */
+const compounds = (selector) => selector.split(",").map((part) => part.trim().split(/[\s>+~]+/).filter(Boolean).pop() ?? "");
+/** The text form controls a selector styles itself (`input`, `.form textarea`, `input[type="email"]`), in lowercase; not their placeholder (`::`), a button-like type or a class alone. */
+const textControls = (selector) =>
+  compounds(selector)
+    .filter((compound) => FORM_CONTROL.test(compound) && !compound.includes("::") && !NON_TEXT_INPUT.test(compound.replace(/:not\([^)]*\)/g, "")))
+    .map((compound) => compound.match(FORM_CONTROL)[0].toLowerCase());
 
 export const inputFontUnder16 = {
   id: "a11y.input-font-under-16",
@@ -111,15 +117,13 @@ export const inputFontUnder16 = {
       const small = [...cls.matchAll(SMALL_TEXT)].map((m) => (m[1] ? `${toPx(m[1]) < 16}` : "true")).includes("true");
       if (small && !BASE_TEXT.test(cls)) ctx.emit(tag.line, "input with text under 16px");
     }
-    // element selectors only (`.field`, `input::placeholder`, `input[type="submit"]` are not a text input's own size)
+    // the element's own size: `input`, `.form textarea`, `input[type="email"]` count; `.field`, `input::placeholder` and `input[type="submit"]` do not
     const blocks = ctx.blocks();
-    const coarse = new Set(
-      blocks.filter((block) => block.parents.some((p) => /@media/.test(p) && /pointer\s*:\s*coarse/.test(p))).flatMap((block) => block.selector.toLowerCase().match(/\b(?:input|textarea|select)\b/g) ?? []),
-    );
+    const coarseBlocks = blocks.filter((block) => block.parents.some((p) => /@media/.test(p) && /pointer\s*:\s*coarse/.test(p)));
+    const coarse = new Set(coarseBlocks.flatMap((block) => textControls(block.selector)));
     for (const block of blocks) {
-      if (block.parents.some((p) => /@media/.test(p) && /pointer\s*:\s*coarse/.test(p))) continue;
-      const elements = block.selector.toLowerCase().match(/\b(?:input|textarea|select)\b/g) ?? [];
-      if (elements.length === 0 || PSEUDO_OR_CLASS.test(block.selector) || elements.some((el) => coarse.has(el))) continue;
+      const elements = textControls(block.selector);
+      if (coarseBlocks.includes(block) || elements.length === 0 || elements.every((el) => coarse.has(el))) continue;
       for (const d of findDecls(block.decls, ["font-size"])) {
         const px = toPx(d.value);
         if (px !== null && px < 16) ctx.emit(ctx.lineOf(block.declStart + d.index), `${block.selector.trim().slice(0, 30)} font-size ${d.value.trim()} (under 16px)`);
@@ -128,8 +132,8 @@ export const inputFontUnder16 = {
   },
 };
 
-// `fill="#…|rgb(|hsl(|oklch("`, also inside `style="fill:#…"`; case-insensitive (Illustrator exports `FILL=`)
-const SVG_COLOR = /\b(?:fill|stroke)\s*=\s*(["'])(#[0-9a-fA-F]{3,8}|(?:rgb|hsl|oklch)a?\([^"'']*)\1|\bstyle\s*=\s*(["'])[^"'>]*\b(?:fill|stroke)\s*:\s*#[0-9a-fA-F]{3,8}/gi;
+// `fill="#…|rgb(|hsl(|oklch("`, also as a declaration inside `style="fill:#…"`; case-insensitive (Illustrator exports `FILL=`)
+const SVG_COLOR = /\b(?:fill|stroke)\s*=\s*(["'])(#[0-9a-fA-F]{3,8}|(?:rgb|hsl|oklch)a?\([^"'']*)\1|\bstyle\s*=\s*(["'])[^"'>]*\b((?:fill|stroke)\s*:\s*(?:#[0-9a-fA-F]{3,8}|(?:rgb|hsl|oklch)a?\()[^;"'>]*)/gi;
 
 export const iconHardcodedColor = {
   id: "slop.icon-hardcoded-color",
@@ -140,7 +144,7 @@ export const iconHardcodedColor = {
       const close = ctx.structure.indexOf("</svg>", tag.end);
       const body = ctx.code.slice(tag.start, close === -1 ? tag.end : close);
       const colors = [...body.matchAll(SVG_COLOR)];
-      if (colors.length > 0) ctx.emit(ctx.lineOf(tag.start + colors[0].index), `hard-coded icon colour (${[...new Set(colors.map((m) => m[2] ?? m[0]))].slice(0, 2).join(", ")})`);
+      if (colors.length > 0) ctx.emit(ctx.lineOf(tag.start + colors[0].index), `hard-coded icon colour (${[...new Set(colors.map((m) => m[2] ?? m[4]))].slice(0, 2).join(", ")})`);
     }
   },
 };

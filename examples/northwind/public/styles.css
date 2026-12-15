@@ -60,13 +60,21 @@ code {
   margin: 0 8px 20px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  white-space: nowrap;
 }
 
 .brand svg {
   width: 20px;
   height: 20px;
   color: var(--accent);
+}
+
+/* The name never squeezes the icon: a name longer than the room next to it (the 20px icon, its
+   8px gap, a few px of slack for rounding) wraps instead of widening the page. */
+.brand-name {
+  flex-shrink: 0;
+  max-width: calc(100% - 24px);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .nav {
@@ -108,12 +116,17 @@ code {
   font-size: 12px;
 }
 
-/* Variant B (gbxp=nav:B): the nav labels get a one-line description. */
+/* Variant B (gbxp=nav:B): the nav labels show their one-line description. */
+.nav a small {
+  display: none;
+}
+
 .sidebar[data-variant="B"] .nav a {
   flex-wrap: wrap;
 }
 
 .sidebar[data-variant="B"] .nav a small {
+  display: block;
   flex-basis: 100%;
   padding-left: 24px;
   font-size: 12px;
@@ -435,9 +448,6 @@ td code {
     grid-template-rows: min-content 1fr;
   }
 
-    grid-template-rows: min-content 1fr;
-  }
-
   .sidebar {
     border-right: none;
     border-bottom: 1px solid var(--line);
@@ -463,6 +473,11 @@ td code {
 
   #kpis {
     min-height: 260px;
+  }
+
+  /* at 390 px the two longest alerts wrap to a second line */
+  #recent-alerts {
+    min-height: 251px;
   }
 }
 

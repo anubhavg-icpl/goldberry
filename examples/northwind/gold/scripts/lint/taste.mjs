@@ -6,7 +6,7 @@
  *   slop.width-100vw, slop.fixed-viewport-height, slop.img-no-dimensions
  * Tailwind class and plain CSS are both read where both exist.
  */
-import { attrValue, findDecls, hasAttr, inRegexLiteral, shadowLengths, splitLayers, toPx } from "./util.mjs";
+import { attrValue, customProperties, findDecls, hasAttr, inRegexLiteral, shadowLengths, splitLayers, toPx } from "./util.mjs";
 
 // "It's not X. It's Y." — the two halves may be split by a full stop, a comma, a colon or a dash (never a question mark)
 const APHORISM = /It[’']s not\s+[^.!?\n,;:—–]{1,60}[.,;:—–]\s+It[’']s\s+[^.!?]{1,60}[.!?]/g;
@@ -86,6 +86,20 @@ export const crushedTracking = {
 /** Tailwind radius utilities on a line, ignoring the `rounded-*-none` resets. */
 const roundedTw = (text) => (text.match(/\brounded(?:-[\w-]+)*/g) ?? []).filter((token) => !/-none$/.test(token));
 
+const SIDES = ["left", "right", "inline-start", "inline-end"];
+const SHORTHANDS = SIDES.map((side) => `border-${side}`);
+const LONGHANDS = SIDES.flatMap((side) => [`border-${side}-width`, `border-${side}-style`]);
+const RADII = ["border-radius", "border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius"];
+const MIN_BAR = 3;
+/** A side-border width in px: `4px`, `0.25rem`, or a custom property resolved through the file's `--x: <value>`; null when it is no length the file states. */
+function borderWidth(token, vars) {
+  for (let n = 0; n < 3 && token.startsWith("var("); n++) token = (vars.get(token.slice(4, -1).trim()) ?? "").trim();
+  const m = /^(-?\d*\.?\d+)(px|rem)$/.exec(token);
+  return m ? toPx(`${m[1]}${m[2]}`) : null;
+}
+/** The selector without its last modifier or state class (`.nav-item--active`, `.menu.open` -> `.nav-item`, `.menu`). */
+const baseOf = (selector) => selector.trim().replace(/^(.+?)(?:--|\.)[\w-]+$/, "$1");
+
 export const sideTab = {
   id: "slop.side-tab",
   severity: "warn",
@@ -97,13 +111,30 @@ export const sideTab = {
       const width = Number(border?.[1] ?? border?.[0].match(/\d+/)?.[0]);
       if (border && width >= 3 && roundedTw(text).length > 0) ctx.emit(line, `side tab (${border[0].trim()} border with rounded corners)`);
     });
-    for (const block of ctx.blocks()) {
-      if (CALLOUT.test(block.selector)) continue;
-      const radius = findDecls(block.decls, ["border-radius", "border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius"]).some((d) => !/^0\b|^none$/.test(d.value.trim()));
-      if (!radius) continue;
-      for (const d of findDecls(block.decls, ["border-left", "border-right", "border-inline-start", "border-inline-end"])) {
-        const m = /^(\d*\.?\d+)(px|rem)\s+solid/.exec(d.value.trim());
-        if (m && (toPx(`${m[1]}${m[2]}`) ?? 0) >= 3) ctx.emit(ctx.lineOf(block.declStart + d.index), `side tab (${d.name}: ${d.value.trim()} with border-radius)`);
+    const blocks = ctx.blocks();
+    const vars = customProperties(ctx);
+    // the radius may sit in the rule itself, in another rule with the same selector or in the base rule (a BEM modifier
+    // carries the side border, the base the corners); the lookups need a real selector: an empty one (a nested object
+    // literal) would match any other
+    const roundedBlocks = new Set(blocks.filter((block) => findDecls(block.decls, RADII).some((d) => !/^0\b|^none$/.test(d.value.trim()))));
+    const rounded = new Set([...roundedBlocks].map((block) => block.selector.trim()));
+    for (const block of blocks) {
+      const selector = block.selector.trim();
+      const base = baseOf(selector);
+      if (CALLOUT.test(selector) || (!roundedBlocks.has(block) && !(selector !== "" && rounded.has(selector)) && !(base !== selector && rounded.has(base)))) continue;
+      const at = (index) => ctx.lineOf(block.declStart + index);
+      for (const d of findDecls(block.decls, SHORTHANDS)) {
+        const m = /^(\S+)\s+solid\b/.exec(d.value.trim());
+        const px = m ? borderWidth(m[1], vars) : null;
+        if (px !== null && px >= MIN_BAR) ctx.emit(at(d.index), `side tab (${d.name}: ${d.value.trim()} with border-radius)`);
+      }
+      const longhands = new Map();
+      for (const d of findDecls(block.decls, LONGHANDS)) longhands.has(d.name) || longhands.set(d.name, d);
+      for (const side of SIDES) {
+        const width = longhands.get(`border-${side}-width`);
+        const style = longhands.get(`border-${side}-style`);
+        const px = width && style && /^solid\b/.test(style.value.trim()) ? borderWidth(width.value, vars) : null;
+        if (px !== null && px >= MIN_BAR) ctx.emit(at(width.index), `side tab (${width.name}: ${width.value.trim()} with border-radius)`);
       }
     }
   },
