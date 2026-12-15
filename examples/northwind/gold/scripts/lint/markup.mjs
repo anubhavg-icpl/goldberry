@@ -3,7 +3,7 @@
  *   slop.heading-skip, a11y.img-alt, a11y.icon-button-name, a11y.positive-tabindex,
  *   a11y.outline-none, a11y.placeholder-as-label
  */
-import { attrValue, findDecls, hasAttr } from "./util.mjs";
+import { attrValue, findDecls, hasAttr, inRegexLiteral } from "./util.mjs";
 
 export const headingSkip = {
   id: "slop.heading-skip",
@@ -27,6 +27,8 @@ export const imgAlt = {
   fix: 'add a meaningful alt, or alt="" for decorative images',
   scan(ctx) {
     for (const tag of ctx.tags("img")) {
+      // an <img> spelled inside a regular-expression literal (`/<img [^>]*>/`) is not markup
+      if (inRegexLiteral(ctx, tag.start)) continue;
       if (!hasAttr(tag.attrs, "alt")) ctx.emit(tag.line, "<img> without an alt attribute");
     }
   },

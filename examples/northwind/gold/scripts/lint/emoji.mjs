@@ -1,14 +1,22 @@
 /**
  * slop.emoji-in-ui — emoji used as icons or decoration in UI files.
  */
-const inEmojiRange = (cp) => (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x2600 && cp <= 0x27bf);
+// Emoji_Presentation only: a character that renders as emoji by itself (✨ 🚀 💡 ⭐). Text glyphs that share the old
+// code-point ranges (✓ → © ® ™) are not emoji; one forced into emoji presentation with U+FE0F (`©️`) still is.
+const EMOJI = /\p{Emoji_Presentation}/u;
+const TEXT_EMOJI = /\p{Emoji}\uFE0F/u;
+const inEmojiRange = (cp) => EMOJI.test(String.fromCodePoint(cp));
 const BRACED = /\\u\{([0-9a-fA-F]{4,6})\}/;
 const SURROGATES = /\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})/;
 
 /** First emoji of a line: the character itself or its `\u{…}` / surrogate-pair escape. */
 export function firstEmoji(line) {
+  let i = 0;
   for (const ch of line) {
     if (inEmojiRange(ch.codePointAt(0))) return ch;
+    const withSelector = line.slice(i, i + ch.length + 1);
+    if (TEXT_EMOJI.test(withSelector)) return withSelector;
+    i += ch.length;
   }
   const braced = BRACED.exec(line);
   if (braced && inEmojiRange(Number.parseInt(braced[1], 16))) return braced[0];

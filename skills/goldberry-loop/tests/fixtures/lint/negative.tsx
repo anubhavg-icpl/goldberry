@@ -24,6 +24,8 @@ export function CleanPage({ user, onClose }) {
       <p className="bg-clip-text">needs a gradient or transparent colour to be gradient text</p>
       <p className="text-transparent">alone is not gradient text</p>
       <p>{user.name}</p>
+      <footer>© 2026 Acme Ltd · ® Registered · ™ Trademark</footer>
+      <p><i aria-hidden="true">✓</i> Written to source</p>
     </main>
   );
 }

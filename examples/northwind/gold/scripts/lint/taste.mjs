@@ -6,7 +6,7 @@
  *   slop.width-100vw, slop.fixed-viewport-height, slop.img-no-dimensions
  * Tailwind class and plain CSS are both read where both exist.
  */
-import { attrValue, findDecls, hasAttr, shadowLengths, splitLayers, toPx } from "./util.mjs";
+import { attrValue, findDecls, hasAttr, inRegexLiteral, shadowLengths, splitLayers, toPx } from "./util.mjs";
 
 // "It's not X. It's Y." — the two halves may be split by a full stop, a comma, a colon or a dash (never a question mark)
 const APHORISM = /It[’']s not\s+[^.!?\n,;:—–]{1,60}[.,;:—–]\s+It[’']s\s+[^.!?]{1,60}[.!?]/g;
@@ -189,7 +189,6 @@ export const fixedViewportHeight = {
 };
 
 const NON_TEXT_INPUT = /\btype\s*=\s*["'`]?(?:checkbox|radio|range|submit|button|reset|file|color|hidden|image)\b/i;
-const IN_REGEX_LITERAL = /(?:^|[^\w\])])\/(?![/*\s])/;
 
 export const imgNoDimensions = {
   id: "slop.img-no-dimensions",
@@ -200,8 +199,7 @@ export const imgNoDimensions = {
       const src = attrValue(tag.attrs, "src") ?? "";
       if (/\.svg(?:[?#].*)?$/i.test(src)) continue;
       // an <img> spelled inside a regular-expression literal is not markup
-      const lineStart = ctx.code.lastIndexOf("\n", tag.start) + 1;
-      if (IN_REGEX_LITERAL.test(ctx.structure.slice(lineStart, tag.start))) continue;
+      if (inRegexLiteral(ctx, tag.start)) continue;
       const sized = ["width", "height"].every((name) => hasAttr(tag.attrs, name));
       const boxed =
         /\baspect-[\w-]+|\bfill\b|aspect-ratio|\{\s*\.\.\./.test(tag.attrs) ||

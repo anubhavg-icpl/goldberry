@@ -43,7 +43,7 @@ Expected last line: `VERDICT: PASS karat=24 run=<project>/gold/runs/<runId>`. ch
 a11y/axe), diff (screenshots, ARIA, the three APIs against a worktree of `$BASE`) and report all
 run; nothing is left listening afterwards.
 
-The clean tree passes at 24K and still shows two `perf.cls-interactive-moved` warnings at mobile width: the dashboard section and the alerts filter form move 37 to 39 px after paint. They are real layout shifts in the example app and stay in as a live demonstration of the rule.
+The clean tree passes at 24K and still shows two or three `perf.cls-interactive-moved` warnings at mobile width, depending on load timing: the dashboard section always moves about 39 px after paint, and a form on the alerts or the settings page about 37 px. They are real layout shifts in the example app and stay in as a live demonstration of the rule.
 
 ### 2. Five seeded regressions fail with their rule ids
 

@@ -298,7 +298,13 @@ export function findTags(structure, code, tagName, lineOf) {
   return out;
 }
 
-export const hasAttr = (attrs, name) => new RegExp(`(^|\\s)${name}\\s*=`).test(attrs);
+/** `alt="…"`, `alt={…}` and the Svelte shorthand `{alt}` (which is `alt={alt}`). */
+export const hasAttr = (attrs, name) => new RegExp(`(^|\\s)(?:${name}\\s*=|\\{${name}\\})`).test(attrs);
+
+/** An opening `/` of a regular-expression literal (`/[}]<img>/`), not a comment, a divide or a JSX close. */
+export const IN_REGEX_LITERAL = /(?:^|[^\w\])])\/(?![/*\s])/;
+/** True when the tag starting at `index` is spelled inside a regular-expression literal on its line: not markup. */
+export const inRegexLiteral = (ctx, index) => IN_REGEX_LITERAL.test(ctx.structure.slice(ctx.code.lastIndexOf("\n", index) + 1, index));
 
 /** Major version of the project's Tailwind (package.json dependency), or null when it is absent or unreadable. */
 export function tailwindMajor(root) {
@@ -458,7 +464,8 @@ export function uiTextSpans(code, { jsx = true } = {}) {
         }
         for (const m of code.slice(i, end + 1).matchAll(/\{[^{}]*\}/g)) spans.push(...stringSpans(code, i + m.index + 1, i + m.index + m[0].length - 1, jsx));
       }
-      i = end + 1;
+      // a tag without its closing `>` (an unclosed quote earlier flips the quote parity): step past the `<`, never restart at 0
+      i = end === -1 ? i + 1 : end + 1;
       textStart = i;
       continue;
     }

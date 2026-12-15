@@ -87,7 +87,9 @@ export const GENERIC_HEADINGS = [
   "Harness the power of",
 ];
 // Apostrophes may be typed as ’; hyphens may be spaces.
-const loose = (phrase) => escape(phrase).replace(/'/g, "['’]").replace(/-/g, "-| ");
+// The separator is grouped: an ungrouped `-| ` made "Next-generation" the two alternatives `Next-` and ` generation`,
+// so `/next-status` and `class="…-next-btn"` were reported as generic copy.
+const loose = (phrase) => escape(phrase).replace(/'/g, "['’]").replace(/-/g, "(?:-| )");
 
 export const genericHeading = {
   id: "slop.generic-heading",

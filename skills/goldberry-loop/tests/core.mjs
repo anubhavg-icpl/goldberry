@@ -738,6 +738,27 @@ await test("lint: every rule fires on the positive fixtures with file, line, sev
   assert.deepEqual([...new Set(found.map((f) => f.rule))].sort(), RULE_IDS.filter((id) => !CHANGE_SET_RULES.includes(id)).sort());
 });
 
+// An unclosed quote before a tag, or a tag without its closing `>`, left tagEnd() at -1 and uiTextSpans() rescanning from 0
+// forever (one 44-byte file never returned). In a child process under a timeout, so a regression fails instead of hanging.
+await test("lint: a file with an unclosed quote or an unclosed tag is linted and returns", () => {
+  const dir = tmpDir("goldberry-unclosed-");
+  const child = write(dir, "lint-once.mjs", [
+    `import { DEFAULT_SETTINGS } from ${JSON.stringify(path.join(SCRIPTS, "common.mjs"))};`,
+    `import { activeRules, lintText } from ${JSON.stringify(path.join(SCRIPTS, "lint", "index.mjs"))};`,
+    'const settings = structuredClone(DEFAULT_SETTINGS);',
+    'const rules = activeRules(settings);',
+    // a: the unclosed quote; b: a tag without its closing `>` (findings: none — an unfinished tag is not markup); c: <img> inside a regex literal
+    'for (const [file, text] of [["a.html", \'<div class="oops">\\n<p>text</p>\\n<img alt="a" width="8" height="8">\\n\'], ["b.html", "<img src=\\"x\\n"], ["c.tsx", "export const A = () => <div title={/[}]<img>/.test(value)}>x</div>;\\n"]]) {',
+    "  const n = lintText(text, file, settings, rules, null, {}).length;",
+    "  console.log(file + ' ' + n);",
+    "}",
+  ].join("\n"));
+  const run = spawnSync(process.execPath, [child], { encoding: "utf8", timeout: 15000 });
+  assert.equal(run.signal, null, `lintText did not return on an unclosed tag (${run.signal})`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, "a.html 0\nb.html 0\nc.tsx 0\n");
+});
+
 await test("lint: the negative fixtures produce no finding; parse-error for non-UTF-8; test and story files are not linted", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);
@@ -830,6 +851,14 @@ await test("lint: QA samples — benign real code fires no error rule (and none 
     ["slop.img-no-dimensions", "I.tsx", `<img src="/cover.jpg" alt="" style={{ aspectRatio: "16 / 9" }} />`],
     ["slop.hard-offset-shadow", "b.css", `.ring { box-shadow: 0 0 0 1px red; }\n`],
     ["slop.hard-offset-shadow", "c.css", `.btn { box-shadow: 0 1px 0 0 #fff; }\n`],
+    ["slop.glow", "H.tsx", `<p className="shadow-[0_0_4px_rgba(0,0,0,0.2)]">soft ring, not a glow</p>\n`],
+    // the false alarms of the real-code pass (benign, once reported as errors)
+    ["slop.generic-heading", "q.html", `<script>\n  const status = await (await fetch('/next-status')).json();\n</script>\n<button class="popover-next-btn">Next</button>\n<p>Generation costs the same at any fidelity.</p>\n`],
+    ["slop.emoji-in-ui", "Footer.tsx", `<footer>© 2026 Acme · ® Registered · ™ Trademark</footer>\n<p><i aria-hidden="true">✓</i> Written to source</p>\n`],
+    ["a11y.img-alt", "a.jsx", `const pattern = /<img [^>]*badges[^>]*>/;\nexport const A = () => <div title={/[}]<img>/.test(value)}>x</div>;\n`],
+    ["a11y.img-alt", "b.svelte", `<img {alt} src={src} width="8" height="8" />\n`],
+    ["slop.glow", "ring.css", `.key.is-active::before { box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px color-mix(in oklch, var(--patina) 60%, transparent); }\n#a { box-shadow: 0 0 1px black; }\n`],
+    ["slop.default-gradient", "stripe.css", `.a { background: repeating-linear-gradient(45deg, #38bdf8 0 8px, #0284c7 8px 16px); }\n`],
   ];
   for (const [rule, file, text] of clean) assert.deepEqual(run(file, text, rule), [], `${rule} :: ${file}: ${text.slice(0, 70)}`);
   const hits = [
@@ -858,9 +887,17 @@ await test("lint: QA samples — benign real code fires no error rule (and none 
     ["a11y.user-select-none-body", "G.tsx", `<body\n  className="min-h-screen bg-background font-sans antialiased select-none"\n>\n{children}\n</body>`, 2],
     ["a11y.user-select-none-body", "j.scss", `body {\n  @apply select-none;\n}`, 2],
     ["slop.hard-offset-shadow", "E.tsx", `<button className="shadow-[-4px_-4px_0_#000]">Go</button>`, 1],
-    ["slop.buzzword", "I.tsx", `<button title="Empowering teams">x</button>`, 1],
+    ["slop.generic-heading", "N.html", `<h1>Unlock the power of AI</h1>`, 1],
+    ["slop.generic-heading", "N2.html", `<h2>Next-generation platform</h2>`, 1],
+    ["slop.emoji-in-ui", "E.tsx", `<h2>✨ Ship it</h2>`, 1],
+    ["slop.emoji-in-ui", "E2.tsx", `<p>🚀 Launch · 💡 Idea</p>`, 1],
+    ["slop.emoji-in-ui", "E3.tsx", `<p>©\uFE0F forced</p>`, 1],
+    ["a11y.img-alt", "I.html", `<img src="x.png">`, 1],
+    ["slop.glow", "G.css", `.a { box-shadow: 0 0 8px #0ff; }\n.b { text-shadow: 0 0 6px #fff; }`, [1, 2]],
+    ["slop.glow", "G.tsx", `<span className="shadow-[0_0_20px_#a855f7]">glow</span>`, 1],
+    ["slop.default-gradient", "D.css", `.a { background: linear-gradient(90deg, #3b82f6, #22d3ee); }`, 1],
   ];
-  for (const [rule, file, text, line] of hits) assert.deepEqual(run(file, text, rule).map((f) => f.line), [line], `${rule} :: ${file}: ${text.slice(0, 70)}`);
+  for (const [rule, file, text, line] of hits) assert.deepEqual(run(file, text, rule).map((f) => f.line), Array.isArray(line) ? line : [line], `${rule} :: ${file}: ${text.slice(0, 70)}`);
 });
 
 await test("lint: rule overrides (off/warn/error, full or short id), allowEmoji, unknown rule -> ConfigError", () => {

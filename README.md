@@ -282,7 +282,7 @@ node gold/scripts/frame.mjs --reset          # VERDICT: PASS karat=24
 
 `regression.patch` touches only `public/**` and `api/**` and seeds five regressions; the frame reports them as `slop.vague-error`, `slop.placeholder-name`, `a11y.axe.button-name`, `diff.aria.name-loss`, `diff.page.frozen-changed`, `diff.api.field-removed`, `diff.page.horizontal-overflow` (plus warns such as `diff.page.dimension-change`). `frame.mjs --base $BASE --experiments nav` runs a11y and diff per variant of the `nav` experiment; `--eye` needs a vision provider. Details: `examples/northwind/README.md`.
 
-**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 7 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24` (0 errors, 2 warns: `perf.cls-interactive-moved`), `git apply regression.patch` then `VERDICT: FIX karat=14` with `Deducted 10 of 24 (new slop errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
+**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 7 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24` (0 errors, 2 or 3 warns: `perf.cls-interactive-moved` (the count varies with load timing)), `git apply regression.patch` then `VERDICT: FIX karat=14` with `Deducted 10 of 24 (new slop errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
 
 ## Pairs with
 

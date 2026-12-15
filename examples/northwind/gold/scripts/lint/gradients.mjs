@@ -14,8 +14,11 @@ const TW_STOP = /\b(?:from|via|to)-(?:purple|indigo|violet|fuchsia|pink|blue|cya
 const PINK_BAND = [228, 335];
 const BLUE_BAND = [200, 228];
 const CYAN_BAND = [165, 200];
+/** The blue and the cyan of the stock pair are two colours, not two shades of one blue (sky-500 next to sky-700 is 2° apart). */
+const MIN_HUE_DISTANCE = 12;
 const isColour = (hsl) => hsl && hsl.s >= 25 && hsl.l >= 12 && hsl.l <= 92;
 const inBand = (h, [from, to]) => h >= from && h <= to;
+const hueDistance = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
 
 /** Hues of the colour stops of one `*-gradient(…)` call. */
 function stopHues(call) {
@@ -72,7 +75,7 @@ export const defaultGradient = {
       const hues = stopHues(ctx.code.slice(m.index, ctx.closeParen(m.index + m[0].length - 1) + 1));
       const pink = hues.find((h) => inBand(h, PINK_BAND));
       const blue = hues.find((h) => inBand(h, BLUE_BAND));
-      const cyan = hues.find((h) => inBand(h, CYAN_BAND));
+      const cyan = hues.find((h) => inBand(h, CYAN_BAND) && blue !== undefined && hueDistance(h, blue) >= MIN_HUE_DISTANCE);
       if (pink !== undefined) ctx.emit(ctx.lineOf(m.index), `gradient with a default purple/pink stop (hue ${Math.round(pink)}°)`);
       else if (blue !== undefined && cyan !== undefined) ctx.emit(ctx.lineOf(m.index), `gradient with the default blue-to-cyan stops (hue ${Math.round(blue)}° to ${Math.round(cyan)}°)`);
     }

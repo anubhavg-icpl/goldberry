@@ -37,17 +37,18 @@ export const glassmorphism = {
   },
 };
 
-/** Shadow layers that spread light: `0 0 <blur>` with a non-zero blur. */
+/** A glow starts here: a `0 0 <blur>` of 6 px or more. A 1–4 px blur is a hairline or a soft ring (`0 0 0 1px … , 0 0 4px …`), not a glow. */
+const MIN_GLOW_BLUR = 6;
+/** Shadow layers that spread light: `0 0 <blur>` with a blur of at least MIN_GLOW_BLUR. */
 function glowLayer(value) {
   return splitLayers(value).some((layer) => {
     const [x, y, blur] = shadowLengths(layer);
-    return x === 0 && y === 0 && blur > 0;
+    return x === 0 && y === 0 && blur >= MIN_GLOW_BLUR;
   });
 }
 
-/** `shadow-glow`, and an arbitrary `shadow-[0_0_20px_…]`; the second pattern is the zero-blur ring that is not a glow. */
+/** `shadow-glow`, and an arbitrary `shadow-[0_0_<blur>_…]`; the blur is group 1 and must reach MIN_GLOW_BLUR, as in CSS. */
 const TW_GLOW = /\bshadow-glow\b|\b(?:shadow|drop-shadow)-\[\s*0_0_(\d*\.?\d+)(?:px|rem|em)?(?:_|\])/;
-const TW_ZERO_BLUR = /\b(?:shadow|drop-shadow)-\[\s*0_0_0*(?:\.0+)?(?:px|rem|em)?(?:_|\])/;
 
 export const glow = {
   id: "slop.glow",
@@ -56,14 +57,16 @@ export const glow = {
   scan(ctx) {
     if (ctx.kind !== "css") {
       ctx.eachCodeLine((line, text) => {
-        if (/\bshadow-glow\b/.test(text) || (TW_GLOW.test(text) && !TW_ZERO_BLUR.test(text))) {
+        const m = TW_GLOW.exec(text);
+        if (/\bshadow-glow\b/.test(text) || (m && Number(m[1]) >= MIN_GLOW_BLUR)) {
           ctx.emit(line, "glow (a 0 0 shadow with a blur)");
         }
       });
     }
     for (const block of braceBlocks(ctx.structure, ctx.code)) {
       for (const d of findDecls(block.decls, ["box-shadow", "text-shadow"])) {
-        const glows = d.name === "text-shadow" ? splitLayers(d.value).some((l) => shadowLengths(l)[2] > 0) : glowLayer(d.value);
+        // a text glow may sit under an offset legibility shadow: only the blur minimum applies
+        const glows = d.name === "text-shadow" ? splitLayers(d.value).some((l) => shadowLengths(l)[2] >= MIN_GLOW_BLUR) : glowLayer(d.value);
         if (glows) ctx.emit(ctx.lineOf(block.declStart + d.index), `${d.name} with a glow (${d.value.slice(0, 60)})`);
       }
     }
