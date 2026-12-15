@@ -6,8 +6,9 @@
  *
  * Unit checks of the pure modules (png.mjs, aria-diff.mjs, api-diff.mjs, perf.mjs,
  * experiments.mjs, serve.mjs) and integration runs of diff.mjs against the fixture
- * sites in fixtures/diff/{a,b,noise} through the real agent-browser driver (on PATH, or
- * GOLDBERRY_AGENT_BROWSER). Exit 0 = every check passed; anything else is a failure.
+ * sites in fixtures/diff/{a,b,noise} and fixtures/diff/clip/{a,b} (clipped content and
+ * a layout shift that moves a control) through the real agent-browser driver (on PATH,
+ * or GOLDBERRY_AGENT_BROWSER). Exit 0 = every check passed; anything else is a failure.
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -19,11 +20,11 @@ import { fileURLToPath } from "node:url";
 import { cropImage, decodePng, diffImages, encodePng } from "../scripts/png.mjs";
 import { diffAriaSnapshots, diffLines } from "../scripts/aria-diff.mjs";
 import { diffEndpoint, diffJson, normalize } from "../scripts/api-diff.mjs";
-import { parsePerf, perfRules } from "../scripts/perf.mjs";
+import { movementOf, parsePerf, perfRules } from "../scripts/perf.mjs";
 import { variantsFor, variantHeaders } from "../scripts/experiments.mjs";
 import { DiffEnvError, joinUrl, startApp, waitUntilReady, withPort, withQuery } from "../scripts/serve.mjs";
 import { prepareCandidate } from "../scripts/baseline.mjs";
-import { runDiff } from "../scripts/diff.mjs";
+import { captureViewports, runDiff } from "../scripts/diff.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.join(HERE, "..", "scripts");
@@ -45,6 +46,12 @@ const ENDPOINTS = [
   { id: "post-users", method: "POST", path: "/api/users" },
 ];
 const EXPERIMENTS = [{ flag: "new-nav", variants: ["A", "B"], param: "gbxp", header: "X-Experiment" }];
+/** fixtures/diff/clip: a wide table under a wrapper that scrolls (a) or hides (b) its overflow, and a banner that arrives late in b. */
+const CLIP_PAGES = [
+  { id: "table", path: "/table.html" },
+  { id: "scrolled", path: "/scrolled.html" },
+  { id: "shift", path: "/shift.html" },
+];
 
 let passed = 0;
 const failed = [];
@@ -103,8 +110,8 @@ const VIEWPORTS = [
   { name: "mobile", width: 390, height: 844 },
 ];
 
-/** Manifest with the two ports of the test repo; `extra` replaces top-level arrays, `viewports` the capture viewports. */
-function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEWPORTS }) {
+/** Manifest with the two ports of the test repo; `extra` replaces top-level arrays, `viewports` the capture viewports, `app` and `capture` go under settings. */
+function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEWPORTS, app = {}, capture = {} }) {
   const manifest = {
     version: 1,
     settings: {
@@ -115,9 +122,10 @@ function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEW
         readyPath: "/",
         readyTimeoutMs: 20000,
         settleMs: 150,
+        ...app,
       },
       ports: { candidate, baseline },
-      capture: { viewports },
+      capture: { viewports, ...capture },
       attempts: { max: 2 },
     },
     pages: PAGES,
@@ -129,22 +137,22 @@ function writeManifest(root, { candidate, baseline, extra = {}, viewports = VIEW
   fs.writeFileSync(path.join(root, "gold", "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-/** A throwaway git repo with fixture a as the first commit and fixture b as the second. */
-async function makeRepo(twoCommits = true) {
+/** A throwaway git repo: `pair[0]` as the first commit and `pair[1]` as the second (skipped with twoCommits false); the rest feeds writeManifest. */
+async function makeRepo({ pair = ["a", "b"], twoCommits = true, ...manifestOptions } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-diff-"));
   const candidate = await freePort();
   const baseline = await freePort();
-  copyFixture("a", root);
-  writeManifest(root, { candidate, baseline });
+  copyFixture(pair[0], root);
+  writeManifest(root, { candidate, baseline, ...manifestOptions });
   git(root, "init", "-q");
   git(root, "add", "-A");
-  git(root, "commit", "-q", "-m", "site a");
+  git(root, "commit", "-q", "-m", `site ${pair[0]}`);
   const shaA = git(root, "rev-parse", "HEAD");
   let shaB = null;
   if (twoCommits) {
-    copyFixture("b", root);
+    copyFixture(pair[1], root);
     git(root, "add", "-A");
-    git(root, "commit", "-q", "-m", "site b");
+    git(root, "commit", "-q", "-m", `site ${pair[1]}`);
     shaB = git(root, "rev-parse", "HEAD");
   }
   return { root, candidate, baseline, shaA, shaB, manifest: JSON.parse(fs.readFileSync(path.join(root, "gold", "manifest.json"), "utf8")) };
@@ -169,6 +177,9 @@ const ruleIds = (data) => [...rules(data)].sort();
 const has = (data, rule) => assert.ok(rules(data).has(rule), `expected ${rule} in ${ruleIds(data)}`);
 const hasNot = (data, rule) => assert.ok(!rules(data).has(rule), `unexpected ${rule} in ${ruleIds(data)}`);
 const pageOf = (data, id, viewport = "desktop") => data.pages.find((p) => p.id === id && p.viewport === viewport);
+const CLIP_VIEWPORTS = [{ name: "mobile", width: 390, height: 844 }];
+/** A literal string as a regular expression (selectors carry `(`, `)` and `.`). */
+const regexEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // --- unit: png.mjs -------------------------------------------------------------------------------
 
@@ -329,7 +340,78 @@ await test("perf: budget and regression rules are warn-only; parsePerf rounds an
   assert.ok(fired.every((r) => r.severity === "warn"));
   // 110 ms -> 130 ms is x1.18, under the ratio; CLS +0.06 is over both the ratio and 0.05
   assert.deepEqual(perfRules({ ttfb: 110, fcp: 0, lcp: 0, cls: 0.02 }, { ttfb: 130, fcp: 0, lcp: 0, cls: 0.08 }, perf).map((r) => r.rule), ["perf.cls-regressed"]);
-  assert.deepEqual(parsePerf({ ttfb: 12.3456, fcp: "x", lcp: 100, cls: 0 }), { ttfb: 12.3, fcp: null, lcp: 100, cls: 0 });
+  assert.deepEqual(parsePerf({ ttfb: 12.3456, fcp: "x", lcp: 100, cls: 0 }), { ttfb: 12.3, fcp: null, lcp: 100, cls: 0, shifts: [] });
+});
+
+await test("perf: a shift that moved a control is perf.cls-interactive-moved (warn) only from 8 px in either axis or a value of 0.01; static shifts and shifts after input never are", () => {
+  const perf = { lcp: 2500, cls: 0.1, ttfb: 800, fcp: 1800, regressionRatio: 1.25 };
+  // a source moves `dx` right and `dy` down from (0, 100)
+  const source = (tag, id, text, { interactive = true, dx = 0, dy = 96 } = {}) => ({ tag, id, text, interactive, from: { x: 0, y: 100, width: 100, height: 30 }, to: { x: dx, y: 100 + dy, width: 100, height: 30 } });
+  const shift = (value, sources, { hadRecentInput = false } = {}) => ({ value, startTime: 650, hadRecentInput, interactive: sources.some((s) => s.interactive), sources });
+  const candidate = (shifts, cls = 0.02) => ({ ttfb: 100, fcp: 100, lcp: 900, cls, shifts });
+  const still = candidate([shift(0.02, [source("p", null, "Intro", { interactive: false })])]);
+  assert.deepEqual(perfRules(still, still, perf), []);
+  const rulesOf = (c) => perfRules(still, c, perf).map((r) => r.rule);
+  // 2 px is load noise; 12 px is not; a small move with a value of 0.01 or more counts, and so does 9 px sideways
+  assert.deepEqual(rulesOf(candidate([shift(0.004, [source("button", "cta", "Get started", { dy: 2 })])])), []);
+  assert.deepEqual(rulesOf(candidate([shift(0.009, [source("button", "cta", "Get started", { dy: 3 })])])), []);
+  assert.deepEqual(rulesOf(candidate([shift(0.01, [source("button", "cta", "Get started", { dy: 3 })])])), ["perf.cls-interactive-moved"]);
+  assert.deepEqual(rulesOf(candidate([shift(0.004, [source("button", "cta", "Get started", { dx: 9, dy: 0 })])])), ["perf.cls-interactive-moved"]);
+  assert.deepEqual(rulesOf(candidate([shift(0.5, [source("a", null, "Home", { dy: 40 })], { hadRecentInput: true })])), [], "after an input the movement is the user's");
+  // both numbers, the control's selector, the page and the viewport travel in the message
+  const twelve = candidate([shift(0.004, [source("button", "cta", "Get started", { dy: 12 })])]);
+  assert.deepEqual(perfRules(still, twelve, perf, { page: "home", viewport: "mobile" }).at(-1), {
+    rule: "perf.cls-interactive-moved",
+    severity: "warn",
+    metric: "cls",
+    message: '1 layout shift after paint moved a control (cls 0.004; moved 0x12 px, shift value 0.004: button#cta "Get started") on home at mobile',
+  });
+  assert.equal(perfRules(still, twelve, perf).at(-1).message, '1 layout shift after paint moved a control (cls 0.004; moved 0x12 px, shift value 0.004: button#cta "Get started")');
+  // a container that moved names the controls it holds, by the selector the page gave; the movement is the widest over the shift
+  const link = { tag: "a", id: null, selector: "body > section:nth-child(2) > a:nth-child(3)", text: "Status" };
+  const container = { ...source("section", null, "Endpoint health Status", { dx: 14, dy: 0 }), controls: [link] };
+  const big = candidate(
+    [shift(0.14, [source("button", "cta", "Get started"), source("p", null, "Below", { interactive: false }), container]), shift(0.5, [source("a", null, "Home", { dy: 40 })], { hadRecentInput: true })],
+    0.17,
+  );
+  const rules = perfRules(still, big, perf, { page: "home", viewport: "mobile" });
+  assert.deepEqual(rules.map((r) => r.rule), ["perf.cls-budget", "perf.cls-regressed", "perf.cls-interactive-moved"]);
+  assert.equal(rules.at(-1).message, '1 layout shift after paint moved a control (cls 0.14; moved 14x96 px, shift value 0.14: button#cta "Get started", body > section:nth-child(2) > a:nth-child(3)) on home at mobile');
+  assert.deepEqual(movementOf(shift(0.1, [source("div", "ad", "", { interactive: false, dy: 500 })])), { x: 0, y: 0 }, "a container that holds no control moves nothing that counts");
+  // a capture from before the shifts were recorded has nothing to say
+  assert.deepEqual(perfRules({ ttfb: 1, fcp: 1, lcp: 1, cls: 0.2 }, { ttfb: 1, fcp: 1, lcp: 1, cls: 0.3 }, perf).map((r) => r.rule), ["perf.cls-budget", "perf.cls-regressed"]);
+  assert.deepEqual(
+    parsePerf({ ttfb: 1, fcp: 1, lcp: 1, cls: 0.14, shifts: [{ value: "x", startTime: 650.04, hadRecentInput: true, interactive: 1, sources: [{ tag: "button" }] }] }).shifts,
+    [{ value: null, startTime: 650, hadRecentInput: true, interactive: false, sources: [{ tag: "button", id: null, selector: null, text: null, interactive: false, controls: [], from: null, to: null }] }],
+  );
+  assert.deepEqual(
+    parsePerf({ ttfb: 1, fcp: 1, lcp: 1, cls: 0.1, shifts: [{ value: 0.1, startTime: 5, interactive: true, sources: [{ tag: "main", interactive: true, controls: [{ tag: "a", id: "x", selector: "#x", text: "Alerts" }] }] }] }).shifts[0].sources[0].controls,
+    [{ tag: "a", id: "x", selector: "#x", text: "Alerts" }],
+  );
+});
+
+await test("diff: captureViewports adds both sides of every breakpoint with the nearest configured height, never a width twice", () => {
+  const viewports = [
+    { name: "desktop", width: 1440, height: 900 },
+    { name: "tablet", width: 1024, height: 768 },
+    { name: "mobile", width: 390, height: 844 },
+  ];
+  const run = (breakpoints) => captureViewports({ capture: { viewports, breakpoints } });
+  assert.deepEqual(run([]), viewports);
+  assert.deepEqual(run([640]), [...viewports, { name: "bp-639", width: 639, height: 844, breakpoint: 640 }, { name: "bp-640", width: 640, height: 844, breakpoint: 640 }]);
+  // 390 is mobile and 1024 is tablet already; a breakpoint named twice is one; the heights come from the nearest width
+  assert.deepEqual(run([1024, 390, 640, 640]).map((v) => [v.name, v.width, v.height]), [
+    ["desktop", 1440, 900],
+    ["tablet", 1024, 768],
+    ["mobile", 390, 844],
+    ["bp-389", 389, 844],
+    ["bp-639", 639, 844],
+    ["bp-640", 640, 844],
+    ["bp-1023", 1023, 768],
+  ]);
+  assert.deepEqual(run([1440]).slice(3), [{ name: "bp-1439", width: 1439, height: 900, breakpoint: 1440 }]);
+  assert.deepEqual(run([1]).slice(3), [{ name: "bp-1", width: 1, height: 844, breakpoint: 1 }]);
+  assert.deepEqual(captureViewports({ capture: { viewports: [], breakpoints: [640] } }), []);
 });
 
 await test("experiments: A is the control; header and env of a variant", () => {
@@ -351,6 +433,51 @@ await test("serve: start, readiness and stop on a random port", async () => {
   await waitUntilReady(`http://localhost:${port}/`, 5000);
   await app.stop();
   assert.equal(await portOpen(port), false);
+});
+
+await test("serve: app.ready.text / app.ready.selector must show within readyTimeoutMs (DiffEnvError names what never showed); other selector forms are refused; without keys an answer is enough", async () => {
+  const cwd = path.join(FIXTURES, "a");
+  const start = async (ready, timeoutMs = 15000) => {
+    const port = await freePort();
+    const app = await startApp({ command: "node server.js --port {port}", port, cwd, readyUrl: `http://localhost:${port}`, readyPath: "/", timeoutMs, ready });
+    return { app, port, url: `http://localhost:${port}/` };
+  };
+  // index.html of fixture a serves "Acme" and id="get-started"
+  for (const ready of [{ text: "Ship UI with confidence" }, { selector: "#get-started" }, { selector: ".cta" }, { selector: "h1" }, { text: "Acme", selector: "#get-started" }, undefined, { text: null, selector: null }]) {
+    const { app, port } = await start(ready);
+    assert.ok(app.pid > 0, JSON.stringify(ready));
+    await app.stop();
+    assert.equal(await portOpen(port), false);
+  }
+  // the page never shows the key: a DiffEnvError naming it, the app stopped again
+  for (const [ready, named] of [[{ text: "Dashboard" }, 'app.ready.text "Dashboard"'], [{ selector: "#never" }, 'app.ready.selector "#never"'], [{ text: "Acme", selector: "#never" }, 'app.ready.selector "#never"']]) {
+    const port = await freePort();
+    await assert.rejects(
+      startApp({ command: "node server.js --port {port}", port, cwd, readyUrl: `http://localhost:${port}`, readyPath: "/", timeoutMs: 1500, ready }),
+      (error) => error instanceof DiffEnvError && error.message.includes(`app answered at http://localhost:${port}/ but never showed ${named} within 1500ms`),
+    );
+    assert.equal(await portOpen(port), false, "the app is stopped again");
+  }
+  // a selector form that cannot be matched without a browser is refused before anything starts
+  const unused = await freePort();
+  await assert.rejects(
+    startApp({ command: "node server.js --port {port}", port: unused, cwd, readyUrl: `http://localhost:${unused}`, readyPath: "/", timeoutMs: 1500, ready: { selector: "form[name=login]" } }),
+    (error) => error instanceof DiffEnvError && /app\.ready\.selector "form\[name=login\]" is not one of the forms/.test(error.message),
+  );
+  assert.equal(await portOpen(unused), false, "nothing was started");
+  await assert.rejects(waitUntilReady(`http://localhost:${unused}/`, 200, { selector: "form[name=login]" }), /is not one of the forms/);
+  // an already-running app waits for the same keys
+  const { app, url } = await start({ selector: "#get-started" });
+  try {
+    await waitUntilReady(url, 5000, { text: "Acme" });
+    await waitUntilReady(url, 5000);
+    await assert.rejects(
+      waitUntilReady(url, 800, { text: "nope" }),
+      (error) => error instanceof DiffEnvError && /^app at http:\/\/localhost:\d+\/ answered but never showed app\.ready\.text "nope" within 800ms: /.test(error.message),
+    );
+  } finally {
+    await app.stop();
+  }
 });
 
 await test("serve: ready timeout and a missing app are DiffEnvError", async () => {
@@ -540,6 +667,22 @@ if (driver.status !== 0) {
     const f = d.findings.find((x) => x.rule === "diff.page.horizontal-overflow" && x.page === "wide");
     assert.equal(f.severity, "error");
     assert.equal(f.isNew, true);
+    // the elements that force the width are named (the selector of the elements index, their text, the rect past the edge); the stretched containers are not
+    const plans = "body > main:nth-child(2) > div:nth-child(2) > ";
+    assert.equal(
+      f.message,
+      `page is wider than the viewport (scrollWidth 656 > clientWidth 390): ${plans}div:nth-child(2) "Team $12 per seat.": right edge 440px, 50px past the 390px viewport; ${plans}div:nth-child(3) "Enterprise Talk to us.": right edge 656px, 266px past the 390px viewport`,
+    );
+    assert.equal(overflow.clipped, false);
+    assert.deepEqual(overflow.offenders.map((o) => [o.tag, o.past, o.clipped, o.selector]), [
+      ["div", 50, false, `${plans}div:nth-child(2)`],
+      ["div", 266, false, `${plans}div:nth-child(3)`],
+    ]);
+    assert.match(
+      d.findings.find((x) => x.rule === "diff.page.horizontal-overflow" && x.page === "users" && x.viewport === "desktop").message,
+      /^page is wider than the viewport \(scrollWidth 1824 > clientWidth 1440\): body > main:nth-child\(2\) > div(:nth-child\(\d\))?: right edge 1824px, 384px past the 1440px viewport$/,
+    );
+    assert.ok(d.pages.every((p) => p.clipped === false) && !d.findings.some((x) => x.rule === "diff.page.clipped-content"), "nothing in a or b hides its overflow");
     // the plans fit the desktop viewport: no overflow, no size change (the nav link still differs on every page)
     const wideDesktop = pageOf(d, "wide", "desktop");
     assert.equal(wideDesktop.overflow, false);
@@ -714,6 +857,38 @@ if (driver.status !== 0) {
     assert.ok(data("r-park-reset").findings.filter((f) => f.severity === "error").every((f) => f.attempts === 1));
   });
 
+  await test("integration: app.ready from the manifest reaches both apps (baseline.mjs passes it): shown -> the diff runs; never shown -> exit 2 naming the text", async () => {
+    const manifestFile = path.join(root, "gold", "manifest.json");
+    const rewrite = (ready) => {
+      const m = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+      m.settings.app.ready = ready;
+      m.settings.app.readyTimeoutMs = 3000;
+      fs.writeFileSync(manifestFile, `${JSON.stringify(m, null, 2)}\n`);
+    };
+    try {
+      git(root, "checkout", "-q", shaA);
+      rewrite({ text: "Acme", selector: "#get-started" });
+      const ok = runCli(root, ["--base", shaA, "--run-id", "r-ready", "--only", "pages", "--pages", "home"]);
+      assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+      assert.doesNotMatch(ok.stderr, /environment error/);
+      assert.equal(readJson(path.join(runDir(root, "r-ready"), "diff.json")).pages.length, 2);
+      // the baseline app is started first and never shows the text either: the diff stops there (exit 2)
+      rewrite({ text: "Never shown by the app", selector: "#get-started" });
+      const missing = runCli(root, ["--base", shaA, "--run-id", "r-ready-missing", "--only", "pages", "--pages", "home"]);
+      assert.equal(missing.code, EXIT_USAGE, missing.stdout + missing.stderr);
+      assert.match(missing.stderr, /environment error: app answered at http:\/\/localhost:\d+\/ but never showed app\.ready\.text "Never shown by the app" within 3000ms/);
+      const broken = readJson(path.join(runDir(root, "r-ready-missing"), "diff.json"));
+      assert.match(broken.error, /never showed app\.ready\.text "Never shown by the app"/);
+      assert.equal(broken.pages.length, 0);
+      assert.equal(broken.exitCode, EXIT_USAGE);
+      assert.equal(await portOpen(candidate), false, "the app is stopped again");
+      assert.equal(await portOpen(baseline), false);
+      assert.ok(!fs.existsSync(path.join(root, "gold", "worktrees")), "worktree dir left behind");
+    } finally {
+      rewrite({ text: null, selector: null });
+    }
+  });
+
   await test("integration: driver missing (GOLDBERRY_AGENT_BROWSER=/nonexistent) -> exit 2 with the install hint", () => {
     const r = run(["--baseline", `gold/baselines/${shaA}`, "--run-id", "r-nodriver", "--only", "pages", "--pages", "about"], { GOLDBERRY_AGENT_BROWSER: "/nonexistent" });
     assert.equal(r.code, 2, r.stdout + r.stderr);
@@ -735,7 +910,7 @@ if (driver.status !== 0) {
   });
 
   await test("integration: a failing baseline start -> exit 2, no worktree, no process on either port", async () => {
-    const other = await makeRepo(false);
+    const other = await makeRepo({ twoCommits: false });
     const r = other.root;
     fs.writeFileSync(path.join(r, "server.js"), 'process.exit(1);\n');
     git(r, "add", "-A");
@@ -820,6 +995,101 @@ if (driver.status !== 0) {
     assert.equal(runCli(r, ["--baseline", "gold/baselines/x", "--noise-mask"]).code, 2);
     assert.equal(await portOpen(c), false);
     assert.equal(await portOpen(b), false);
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: diff.page.clipped-content (error when new, warn when the baseline had it) for a table under overflow-x: hidden, none under overflow-x: auto; perf.cls-interactive-moved when a late banner moves a button", async () => {
+    const clip = await makeRepo({ pair: ["clip/a", "clip/b"], extra: { pages: CLIP_PAGES, endpoints: [], experiments: [] }, viewports: CLIP_VIEWPORTS });
+    const r = clip.root;
+    const out = runCli(r, ["--base", clip.shaA, "--run-id", "r-clip", "--only", "pages"]);
+    assert.equal(out.code, 1, out.stdout + out.stderr);
+    const dir = runDir(r, "r-clip");
+    const d = readJson(path.join(dir, "diff.json"));
+    assert.match(out.stdout, /^diff: r-clip pages=3 changed=\d+ broken=0 errors=1 warns=\d+ parked=0$/m);
+    hasNot(d, "diff.page.horizontal-overflow");
+    hasNot(d, "diff.page.broken");
+    const clipped = d.findings.filter((x) => x.rule === "diff.page.clipped-content");
+    assert.deepEqual(clipped.map((x) => [x.page, x.severity, x.isNew, x.viewport]), [["table", "error", true, "mobile"]]);
+    const wrap = "body > main:nth-child(2) > div:nth-child(2)";
+    const literal = regexEscape(wrap);
+    assert.match(
+      clipped[0].message,
+      new RegExp(
+        `^content is cut off at the viewport edge and cannot be scrolled to: ${literal} > table "Name Amount Status Updated Ada Lovelace 1,284\\.00 paid 2026-12-01 Grace Hopper…": right edge 736px, 346px past the 390px viewport, hidden by ${literal} \\(overflow-x: hidden\\)$`,
+      ),
+    );
+    assert.equal(clipped[0].fix, `Let the wide element shrink or wrap, or give it its own scroll container (a wrapper with overflow-x: auto); take overflow-x: hidden off ${wrap} so nothing is cut off.`);
+    const table = pageOf(d, "table", "mobile");
+    assert.deepEqual([table.overflow, table.clipped], [false, true], "the document does not scroll, yet content is past the edge");
+    assert.equal(table.offenders.length, 1, "the table is the element that forces the width; its rows and cells are not named");
+    assert.deepEqual([table.offenders[0].tag, table.offenders[0].past, table.offenders[0].clipped, table.offenders[0].clipper.tag, table.offenders[0].clipper.overflowX], ["table", 346, true, "div", "hidden"]);
+    // the baseline capture holds the same measure, so isNew works
+    const base = readJson(path.join(dir, "baseline", "capture.json")).pages.find((p) => p.page === "table");
+    assert.deepEqual([base.clipped, base.offenders.length, base.offenders[0].clipped, base.offenders[0].clipper.overflowX], [false, 1, false, "auto"]);
+    assert.equal(readJson(path.join(dir, "capture.json")).pages.find((p) => p.page === "table").clipped, true);
+    // the same table inside overflow-x: auto is no finding on either side
+    const scrolled = pageOf(d, "scrolled", "mobile");
+    assert.deepEqual([scrolled.overflow, scrolled.clipped, scrolled.offenders[0].clipped, scrolled.status], [false, false, false, "unchanged"]);
+    assert.ok(d.findings.every((x) => x.page !== "scrolled"));
+    // a control that moved after paint: one warn, the button is named, every shift keeps its sources
+    const moved = d.findings.find((x) => x.rule === "perf.cls-interactive-moved");
+    assert.deepEqual([moved.page, moved.severity], ["shift", "warn"]);
+    // 96 px down (value 0.0076, under 0.01): the distance alone makes it a finding
+    assert.match(moved.message, /^1 layout shift after paint moved a control \(cls 0\.\d+; moved 0x9[56](\.\d)? px, shift value 0\.\d+: #cta\) on shift at mobile$/);
+    const candidatePerf = readJson(path.join(dir, "pages", "shift", "mobile-light.perf.json"));
+    const baselinePerf = readJson(path.join(dir, "baseline", "pages", "shift", "mobile-light.perf.json"));
+    assert.ok(baselinePerf.shifts.every((s) => s.interactive === false), "the static page moves no control");
+    const interactive = candidatePerf.shifts.filter((s) => s.interactive);
+    assert.equal(interactive.length, 1, JSON.stringify(candidatePerf.shifts));
+    assert.equal(interactive[0].hadRecentInput, false);
+    const button = interactive[0].sources.find((s) => s.tag === "button");
+    assert.deepEqual([button.id, button.interactive, button.text], ["cta", true, "Get started"]);
+    assert.ok(button.from.y < button.to.y, `the button moved down: ${JSON.stringify([button.from, button.to])}`);
+    assert.equal(d.perf.find((p) => p.page === "shift").candidate.shifts.length, candidatePerf.shifts.length);
+    assert.equal(pageOf(d, "shift", "mobile").status, "unchanged", "the banner is in both screenshots");
+    // the same build on both sides: the clipping is pre-existing -> a warning that is not new, nothing fails
+    const same = runCli(r, ["--base", clip.shaB, "--run-id", "r-clip-same", "--only", "pages", "--pages", "table"]);
+    assert.equal(same.code, 0, same.stdout + same.stderr);
+    const pre = readJson(path.join(runDir(r, "r-clip-same"), "diff.json")).findings.find((x) => x.rule === "diff.page.clipped-content");
+    assert.deepEqual([pre.severity, pre.isNew, pre.attempts], ["warn", false, 0]);
+    assert.equal(await portOpen(clip.candidate), false);
+    assert.equal(await portOpen(clip.baseline), false);
+    assert.ok(!fs.existsSync(path.join(r, "gold", "worktrees")), "worktree dir left behind");
+    fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  await test("integration: settings.capture.breakpoints adds both sides of each breakpoint to the capture; a width already captured is not repeated", async () => {
+    const clip = await makeRepo({
+      pair: ["clip/a", "clip/b"],
+      extra: { pages: [{ id: "scrolled", path: "/scrolled.html" }], endpoints: [], experiments: [] },
+      capture: { breakpoints: [1024] },
+    });
+    const r = clip.root;
+    git(r, "checkout", "-q", clip.shaB);
+    const dry = runCli(r, ["--dry-run", "--base", clip.shaB]);
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.match(dry.stderr, /1 page\(s\) x 4 viewport\(s\) x 1 theme\(s\) x 1 role\(s\) = 4 page captures/);
+    assert.match(dry.stderr, /breakpoints: 1024 -> bp-1023 \(1023x900\), bp-1024 \(1024x900\)/);
+    const out = runCli(r, ["--base", clip.shaB, "--run-id", "r-bp", "--only", "pages"]);
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.equal(out.stdout, "diff: r-bp pages=4 changed=0 broken=0 errors=0 warns=0 parked=0\n");
+    const dir = runDir(r, "r-bp");
+    const viewports = ["desktop", "mobile", "bp-1023", "bp-1024"];
+    assert.deepEqual(readJson(path.join(dir, "capture.json")).pages.map((p) => p.viewport), viewports);
+    // the edge viewports are as tall as the configured viewport nearest in width (tablet is not configured here: desktop is nearest to 1024)
+    for (const [name, width] of [["bp-1023", 1023], ["bp-1024", 1024]]) {
+      const png = decodePng(fs.readFileSync(path.join(dir, "pages", "scrolled", `${name}-light.png`)));
+      assert.deepEqual([png.width, png.height], [width, 900]);
+      for (const file of ["elements.json", "aria.yml", "perf.json", "annotated.png"]) assert.ok(fs.existsSync(path.join(dir, "pages", "scrolled", `${name}-light.${file}`)), file);
+    }
+    assert.deepEqual(readJson(path.join(dir, "diff.json")).pages.map((p) => p.viewport), viewports);
+    assert.deepEqual(readJson(path.join(dir, "diff.json")).findings, []);
+    writeManifest(r, { candidate: clip.candidate, baseline: clip.baseline, extra: { pages: [{ id: "scrolled", path: "/scrolled.html" }], endpoints: [], experiments: [] }, capture: { breakpoints: [1024, 390] } });
+    const again = runCli(r, ["--dry-run", "--base", clip.shaB]).stderr;
+    assert.match(again, /breakpoints: 390, 1024 -> bp-389 \(389x844\), bp-1023 \(1023x900\), bp-1024 \(1024x900\)/);
+    assert.equal(again.includes("bp-390"), false, "390 is the configured mobile viewport");
+    assert.equal(await portOpen(clip.candidate), false);
+    assert.equal(await portOpen(clip.baseline), false);
     fs.rmSync(r, { recursive: true, force: true });
   });
 }

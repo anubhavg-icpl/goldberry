@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake agent-browser older than the release goldberry needs.
+echo "agent-browser 0.43.0"

@@ -81,6 +81,7 @@ export async function prepareBaseline({ root, settings, baseRef, baselineDir }) 
         readyPath: settings.app.readyPath,
         timeoutMs: settings.app.readyTimeoutMs,
         env,
+        ready: settings.app.ready,
       });
       return app;
     },
@@ -140,6 +141,7 @@ export async function prepareCandidate({ root, settings }) {
           readyPath: settings.app.readyPath,
           timeoutMs: settings.app.readyTimeoutMs,
           env,
+          ready: settings.app.ready,
         });
         return app;
       },
@@ -153,7 +155,7 @@ export async function prepareCandidate({ root, settings }) {
     };
   }
   try {
-    await waitUntilReady(readyUrl, settings.app.readyTimeoutMs);
+    await waitUntilReady(readyUrl, settings.app.readyTimeoutMs, settings.app.ready);
   } catch (error) {
     if (!(error instanceof DiffEnvError)) throw error;
     throw new DiffEnvError(

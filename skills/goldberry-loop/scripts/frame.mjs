@@ -17,6 +17,13 @@
  * `run <runId> -> <runDir>`, `stage <name>: <exit> (<summary>)`; the last line
  * (stdout) is
  *   VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir> [(no report: <why>)]
+ * A frame that ends in ENV-ERROR also runs doctor.mjs (next to this file, with
+ * the same --base and --eye) and prints its lines after the stage lines and
+ * before the loop line, all on stderr: `<ok|FAIL> <check>: <detail>` per check
+ * (node, driver, manifest, app, ready, auth, base, and vision with --eye), a
+ * `fix: <what a human does>` after every FAIL, then
+ *   doctor: <n> check(s), <m> failing
+ * They explain the error and never change the verdict or the exit code.
  * A failing frame that uses the last frame of the loop budget parks the loop
  * (exit 3). The loop state (gold/loop.json) is decided in state.mjs; agents
  * only read it. --dry-run lists the stage commands and touches nothing.
@@ -48,6 +55,8 @@ const STAGES = ["check", "diff", "eye", "report"];
 const VERDICTS = { [EXIT.OK]: "PASS", [EXIT.FAIL]: "FIX", [EXIT.USAGE]: "ENV-ERROR", [EXIT.PARKED]: "PARKED" };
 const WORDS = { [EXIT.USAGE]: "environment error", [EXIT.PARKED]: "parked" };
 const PARKED = "is parked: a human must decide. After the decision run: node gold/scripts/frame.mjs --reset";
+/** doctor.mjs is read-only and answers in well under a second; past this it is killed and the frame goes on. */
+const DOCTOR_TIMEOUT_MS = 60_000;
 
 const SPEC = {
   name: "frame",
@@ -125,6 +134,26 @@ function summarize(name, run, exit) {
   if (parked > 0) parts.push(`${parked} parked`);
   const detail = parts.join(", ") || `${findings.length} findings`;
   return exit === EXIT.USAGE ? `${WORDS[exit]}; ${detail}` : detail;
+}
+
+/**
+ * After an ENV-ERROR: doctor.mjs with the frame's --base and --eye, its lines on
+ * stderr (the check lines, then its `doctor: …` summary). It reports, it never
+ * decides: a doctor that is missing, killed or broken only says so.
+ */
+function printDoctor(root, opts, env) {
+  const script = path.join(HERE, "doctor.mjs");
+  if (!fs.existsSync(script)) {
+    log.info("doctor: doctor.mjs is not installed (it would name the cause of the environment error)");
+    return;
+  }
+  const args = [...(opts.base !== undefined ? ["--base", opts.base] : []), ...(opts.eye === true ? ["--eye"] : [])];
+  const result = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8", env, timeout: DOCTOR_TIMEOUT_MS });
+  // stderr first: doctor's only stdout line is its summary, which belongs last
+  `${result.stderr ?? ""}${result.stdout ?? ""}`.split("\n").filter(Boolean).forEach((line) => log.raw(line));
+  if (result.error) log.warn(`doctor.mjs did not finish: ${result.error.message}`);
+  else if (result.signal !== null) log.warn(`doctor.mjs was killed by ${result.signal}`);
+  else if (result.status !== EXIT.OK && result.status !== EXIT.USAGE) log.warn(`doctor.mjs exited ${result.status}: the lines above are all it produced`);
 }
 
 /** Runs a stage in the project root; a stage that could not run or was killed is exit 2. */
@@ -288,6 +317,8 @@ function runFrame(opts) {
     updatedAt: at,
   };
   saveLoop(loopFile, loop);
+  // The environment broke: doctor names the cause (after the stage lines, before the loop line).
+  if (verdict === "ENV-ERROR") printDoctor(root, opts, env);
 
   const hints = {
     done: `loop ${loop.loopId} state=done`,

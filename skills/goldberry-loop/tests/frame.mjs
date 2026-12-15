@@ -10,7 +10,9 @@
  * directory without the stage scripts, plus the fake stages from
  * fixtures/frame/scripts (each fake exits with the code that
  * gold/frame-test-plan.json gives it, records its call in
- * gold/frame-test-calls.jsonl and writes the artifact of its stage).
+ * gold/frame-test-calls.jsonl and writes the artifact of its stage). After an
+ * ENV-ERROR the real doctor.mjs runs (with the fake driver of
+ * fixtures/doctor/bin on PATH).
  * The last test runs the real check.mjs and report.mjs next to frame.mjs; it
  * waits up to 40 minutes for them and is skipped when they never appear.
  */
@@ -281,6 +283,69 @@ await test("frame: exit 2 in eye stops the frame without a report", () => {
   assert.deepEqual(r.verdict, { verdict: "ENV-ERROR", karat: "na", run: r.verdict.run, note: " (no report: eye exited 2)" });
   assert.equal(r.loop.state, "env-error");
   assert.equal(r.loop.frameCount, 0);
+});
+
+await test("frame: ENV-ERROR runs doctor.mjs with the same --base and --eye and prints its lines; the verdict and the exit code stay", () => {
+  const fakeBin = path.join(HERE, "fixtures", "doctor", "bin");
+  const root = project({
+    manifest: {
+      settings: { app: { baseUrl: "http://127.0.0.1:1", startCommand: "node server.js --port {port}" } },
+      pages: [{ id: "home", path: "/" }],
+    },
+    plan: { check: 2 },
+  });
+  // a repository on main, so that doctor's base check has a commit to resolve
+  const git = (...args) =>
+    spawnSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
+    });
+  git("init", "-q");
+  git("symbolic-ref", "HEAD", "refs/heads/main");
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+  const env = { PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` };
+
+  const r = frame(root, ["--base", "main", "--eye"], { env });
+  assert.equal(r.code, EXIT.USAGE);
+  assert.deepEqual(r.verdict, { verdict: "ENV-ERROR", karat: "24", run: path.join(root, "gold", "runs", runIdOf(r)), note: "" });
+  assert.deepEqual(r.stdout, [`VERDICT: ENV-ERROR karat=24 run=${r.verdict.run}`], "the doctor's summary stays off the frame's stdout");
+  assert.deepEqual(ran(r), ["check", "report"]);
+  const hint = `loop ${r.loop.loopId} state=env-error: fix the environment (not an attempt), then run again (frame 1/3)`;
+  assert.equal(r.lines.at(-1), hint, "the loop line is still the last stderr line");
+  const first = r.lines.indexOf("stage report: 0 (karat 24/24)") + 1;
+  assert.equal(r.lines[first - 1], "stage report: 0 (karat 24/24)");
+  assert.deepEqual(r.lines.slice(first, r.lines.length - 1), [
+    `ok node: v${process.versions.node}`,
+    `ok driver: ${fakeBin}/agent-browser (agent-browser 0.45.0)`,
+    "ok manifest: gold/manifest.json parses: 1 page(s), 0 role(s), 0 endpoint(s)",
+    'ok app: nothing answers at http://127.0.0.1:1/; app.startCommand "node server.js --port {port}" is set and starts the app',
+    "ok auth: no role has a storageState (every page is visited signed out)",
+    `ok base: --base main resolves to commit ${git("rev-parse", "HEAD").stdout.trim().slice(0, 12)}`,
+    `ok vision: pi at ${fakeBin}/pi (model zai/glm-5.4)`,
+    "doctor: 7 check(s), 0 failing",
+  ]);
+  assert.equal(r.loop.state, "env-error");
+  assert.equal(r.loop.frameCount, 0);
+
+  // a failing check brings its fix line; without --eye there is no vision line; still exit 2
+  const broken = frame(root, ["--base", "main"], { env: { ...env, GOLDBERRY_AGENT_BROWSER: "/nonexistent/agent-browser" } });
+  assert.equal(broken.code, EXIT.USAGE);
+  assert.equal(broken.verdict.verdict, "ENV-ERROR");
+  const driver = broken.lines.indexOf("FAIL driver: agent-browser binary not found or not executable: /nonexistent/agent-browser");
+  assert.ok(driver !== -1, broken.lines.join("\n"));
+  assert.equal(broken.lines[driver + 1], "fix: npm install -g agent-browser && agent-browser install; goldberry never installs it");
+  assert.equal(broken.lines[driver + 6], "doctor: 6 check(s), 1 failing");
+  assert.equal(broken.lines.some((line) => line.startsWith("ok vision:")), false);
+  assert.equal(broken.lines.at(-1), hint);
+
+  // any other verdict runs no doctor
+  writeJson(path.join(root, "gold", "frame-test-plan.json"), {});
+  const pass = frame(root, ["--base", "main"], { env });
+  assert.equal(pass.code, EXIT.OK);
+  assert.equal(pass.verdict.verdict, "PASS");
+  assert.equal(pass.lines.some((line) => /^(ok|FAIL) \w+: /.test(line) || line.startsWith("doctor:")), false, pass.lines.join("\n"));
 });
 
 await test("frame: a stage killed by a signal is an environment error", () => {

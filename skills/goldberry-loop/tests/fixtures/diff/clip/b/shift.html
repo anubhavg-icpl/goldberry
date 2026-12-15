@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme — Shift</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <nav class="nav" aria-label="Main">
+    <a href="/table.html">Ledger</a>
+    <a href="/scrolled.html">Scrollable</a>
+    <a href="/shift.html">Shift</a>
+  </nav>
+  <main>
+    <h1>Shift</h1>
+    <div class="banner" id="late" hidden>Planned maintenance on Sunday</div>
+    <button class="cta" id="cta">Get started</button>
+    <p>Stable content below the button.</p>
+  </main>
+  <script>setTimeout(() => { document.getElementById("late").hidden = false; }, 300);</script>
+</body>
+</html>

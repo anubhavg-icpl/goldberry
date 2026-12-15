@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake agent-browser that cannot answer.
+exit 1

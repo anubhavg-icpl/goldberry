@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake pi CLI: doctor only checks that the binary exists, it never runs it.
+echo "fake pi"
