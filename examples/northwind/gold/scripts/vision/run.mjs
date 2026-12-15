@@ -86,12 +86,21 @@ export function regionVerdict(region) {
   return findings.every((f) => f.domCheck.status === "contradicted") ? "inconclusive" : "fail";
 }
 
-/** Totals over the reviewed regions. `deltas` counts the experiment deltas (only when there are experiments). */
-export function summarize(regions, hasExperiments = false) {
+/**
+ * Totals over the listed regions. `unreviewed` counts every region of the run that was not
+ * reviewed: the listed ones that failed (provider error, unusable output, missing crop) and the
+ * `total - regions.length` the cap left out. `deltas` counts the experiment deltas (only when
+ * there are experiments).
+ * @param {object[]} regions   the regions eye.json lists (the ones attempted)
+ * @param {boolean} [hasExperiments]
+ * @param {number} [total]   regions the run had to review, before the cap
+ */
+export function summarize(regions, hasExperiments = false, total = regions.length) {
   const summary = {
     regions: regions.length,
+    total,
     reviewed: 0,
-    unreviewed: 0,
+    unreviewed: total - regions.length,
     finding: 0,
     review: 0,
     verdicts: { pass: 0, fail: 0, inconclusive: 0 },
@@ -105,6 +114,17 @@ export function summarize(regions, hasExperiments = false) {
     if (hasExperiments && region.experiment) summary.deltas += 1;
   }
   return summary;
+}
+
+/**
+ * The model a provider slot used, for eye.json and the summary line: what the CLI reported
+ * (distinct names, comma-separated), else the model it was asked for, else "cli-default" —
+ * never an empty string.
+ * @param {import("./types.mjs").VisionProvider} provider
+ * @param {Set<string>} [reported]
+ */
+export function modelLabel(provider, reported = new Set()) {
+  return (reported.size > 0 ? [...reported].join(",") : provider.model) || "cli-default";
 }
 
 function timeoutOf(vision, which) {
@@ -237,7 +257,7 @@ function orderByStrength(findings) {
   );
 }
 
-async function reviewTarget({ run, page, region, experiment, primary, second, vision, standard, timeouts }) {
+async function reviewTarget({ run, page, region, experiment, primary, second, vision, standard, timeouts, reported }) {
   const kind = experiment ? "delta" : "control";
   const required = kind === "delta" ? "variant" : "candidate";
   const result = {
@@ -299,7 +319,9 @@ async function reviewTarget({ run, page, region, experiment, primary, second, vi
 
   let raw;
   try {
-    raw = await primary.analyze({ ...request, model: primary.model, timeoutMs: timeouts.primary });
+    const answer = await primary.analyze({ ...request, model: primary.model, timeoutMs: timeouts.primary });
+    raw = answer.text;
+    if (answer.model) reported.primary.add(answer.model);
   } catch (err) {
     if (err instanceof ProviderError) return { ...result, status: "unreviewed", error: providerFailure(err) };
     throw err;
@@ -311,8 +333,9 @@ async function reviewTarget({ run, page, region, experiment, primary, second, vi
   let secondError;
   if (second) {
     try {
-      const secondRaw = await second.analyze({ ...request, model: second.model, timeoutMs: timeouts.second });
-      secondParsed = parseFindings(secondRaw);
+      const answer = await second.analyze({ ...request, model: second.model, timeoutMs: timeouts.second });
+      secondParsed = parseFindings(answer.text);
+      if (answer.model) reported.second.add(answer.model);
     } catch (err) {
       if (!(err instanceof ProviderError)) throw err;
       secondError = providerFailure(err);
@@ -343,7 +366,9 @@ async function reviewTarget({ run, page, region, experiment, primary, second, vi
 }
 
 /**
- * Review the changed regions of `run` and write eye.json.
+ * Everything the review needs before the first provider call: the diff to review, the providers
+ * and the regions to review, most important first, cut to the cap. Throws VisionEnvError when
+ * the environment is unusable (no diff.json, a provider that cannot start).
  * @param {{
  *   run: object,
  *   pages?: { id: string, frozen?: boolean }[],   manifest pages (frozen ones are reviewed first)
@@ -351,12 +376,13 @@ async function reviewTarget({ run, page, region, experiment, primary, second, vi
  *   consensus?: boolean,
  *   provider?: "pi"|"claude",
  * }} opts
- * @returns {Promise<{ exitCode: number, result: object }>}
+ * @returns {{ vision: object, primary: import("./types.mjs").VisionProvider, second: import("./types.mjs").VisionProvider | null,
+ *   timeouts: { primary: number, second: number }, hasExperiments: boolean, all: object[], selected: object[], limit: number }}
  */
-export async function runEye({ run, pages = [], maxRegions, consensus: withSecond = false, provider }) {
+export function planEye({ run, pages = [], maxRegions, consensus: withSecond = false, provider }) {
   const vision = run.settings.vision;
   const diff = readArtifact(run, "diff.json");
-  if (diff === undefined) throw new VisionEnvError(`run ${run.runId} has no diff.json; run the diff first`);
+  if (diff === undefined) throw new VisionEnvError(`run ${run.runId} has no diff.json — produced by \`node gold/scripts/diff.mjs --base <ref>\`; run the diff first`);
   if (!Array.isArray(diff?.pages)) throw new VisionEnvError(`diff.json in run ${run.runId} has no pages[]; run the diff again`);
 
   const primaryWhich = provider && !withSecond ? provider : "primary";
@@ -380,7 +406,23 @@ export async function runEye({ run, pages = [], maxRegions, consensus: withSecon
   const hasExperiments = Array.isArray(diff.experiments);
   const all = collectRegions(diff, pages.filter((page) => page?.frozen === true).map((page) => page.id));
   const limit = maxRegions ?? vision.maxRegions;
-  const selected = all.slice(0, limit);
+  return { vision, primary, second, timeouts, hasExperiments, all, selected: all.slice(0, limit), limit };
+}
+
+/**
+ * Review the changed regions of `run` and write eye.json.
+ * @param {{
+ *   run: object,
+ *   pages?: { id: string, frozen?: boolean }[],   manifest pages (frozen ones are reviewed first)
+ *   maxRegions?: number,
+ *   consensus?: boolean,
+ *   provider?: "pi"|"claude",
+ * }} opts
+ * @returns {Promise<{ exitCode: number, result: object }>}
+ */
+export async function runEye(opts) {
+  const { run } = opts;
+  const { vision, primary, second, timeouts, hasExperiments, all, selected, limit } = planEye(opts);
   if (all.length > limit) {
     log.info(
       `eye: ${all.length} region(s) to review; reviewing the ${limit} most important (raise the cap with --regions or settings.vision.maxRegions)`,
@@ -389,7 +431,9 @@ export async function runEye({ run, pages = [], maxRegions, consensus: withSecon
   log.step(`eye: reviewing ${selected.length} region(s) with ${primary.name}${second ? ` + ${second.name}` : ""}`);
 
   const standard = loadStandard(path.join(run.root, run.goldDir));
-  const context = { run, primary, second, vision, standard, timeouts };
+  // The models the CLIs reported they used (a slot's provider is asked once per region).
+  const reported = { primary: new Set(), second: new Set() };
+  const context = { run, primary, second, vision, standard, timeouts, reported };
   const regions = [];
   for (const target of selected) {
     const reviewed = await reviewTarget({ ...context, ...target });
@@ -402,12 +446,12 @@ export async function runEye({ run, pages = [], maxRegions, consensus: withSecon
     log.raw(`  eye: ${target.page.id}/${target.region.id} ${outcome}`);
   }
 
-  const summary = summarize(regions, hasExperiments);
-  const exitCode = regions.length > 0 && summary.unreviewed === regions.length ? EXIT.USAGE : EXIT.OK;
+  const summary = summarize(regions, hasExperiments, all.length);
+  const exitCode = regions.length > 0 && summary.reviewed === 0 ? EXIT.USAGE : EXIT.OK;
   const result = {
     runId: run.runId,
     providers: { primary: primary.name, ...(second ? { second: second.name } : {}) },
-    models: { primary: primary.model, ...(second ? { second: second.model } : {}) },
+    models: { primary: modelLabel(primary, reported.primary), ...(second ? { second: modelLabel(second, reported.second) } : {}) },
     regions,
     findings: regions.flatMap((region) => region.findings),
     summary,

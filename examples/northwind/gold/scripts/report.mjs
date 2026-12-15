@@ -1,15 +1,18 @@
 /**
  * report.mjs — the run's report from the artifacts in the run dir.
  *
- *   node gold/scripts/report.mjs [--run ID] [--format md|json|all] [--out PATH]
+ *   node gold/scripts/report.mjs [--run ID] [--format md|json|all] [--out PATH] [--dry-run]
  *
  * Reads check.json, a11y-result.json, diff.json and eye.json; a missing artifact is
  * "not run" and never counts as passed. Writes report.json, report.md and
  * triage-input.md (the report plus the triage instruction block), copies report.md
- * to --out, and closes the run (pipeline.json status "closed").
+ * to --out, and closes the run (pipeline.json status "closed"). eye.json's region
+ * counts (eye: N of M regions reviewed) travel into the Summary table, "Needs review"
+ * and "NOT verified", so a review that skipped regions never reads as clean.
  *
  * Exit codes: 0 pass, 1 deterministic findings failed, 2 usage/config/environment
- * error (also when nothing has run in the run dir), 3 parked.
+ * error (also when nothing has run in the run dir), 3 parked. --dry-run checks the
+ * same inputs, prints what would be written, and exits 0 without writing or closing.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +28,7 @@ import {
   karatBreakdown,
   loadManifest,
   log,
+  newestOpenRunId,
   openRun,
   parseArgs,
   readArtifact,
@@ -40,8 +44,9 @@ const SPEC = {
     run: { type: "string", meaning: "run id to report on (default: GOLDBERRY_RUN_ID, newest open run, or a new run)" },
     format: { type: "string", default: "all", meaning: "md (report.md + triage-input.md) | json (report.json) | all (default)" },
     out: { type: "string", meaning: "copy report.md to this path (for a PR comment, an issue, …)" },
+    "dry-run": { type: "bool", meaning: "check the run and print what would be written; write nothing, close nothing (exit 0)" },
   },
-  examples: ["--run 20260101-120000-ab12", "--format md --out gold/comment.md", "--format json"],
+  examples: ["--run 20260101-120000-ab12", "--format md --out gold/comment.md", "--format json", "--dry-run"],
 };
 
 const ARTIFACTS = [
@@ -53,6 +58,30 @@ const ARTIFACTS = [
 const TRIAGE_INSTRUCTIONS =
   "Triage instructions: classify each item as intended | regression | noise | slop; never mark your own changes approved; cite the finding id.";
 const NOT_RUN = "not run";
+const CHECK_FIRST = 'run "node gold/scripts/check.mjs --base <ref>" first';
+const NOT_REVIEWED = "cap reached, provider error or unusable output";
+const nRegions = (n) => `${n} region${n === 1 ? "" : "s"}`;
+
+/**
+ * eye.json's region counts — reviewed, total and unreviewed — or null without an eye.json.
+ * They come from eye.json's summary (eye.mjs writes it); an eye.json without one is counted
+ * from its regions[].
+ */
+function eyeCoverage(eye) {
+  if (!eye || typeof eye !== "object") return null;
+  const listed = Array.isArray(eye.regions) ? eye.regions : [];
+  const s = eye.summary ?? {};
+  const reviewed = Number.isInteger(s.reviewed) ? s.reviewed : listed.filter((region) => region?.status === "reviewed").length;
+  const total = Number.isInteger(s.total) ? s.total : listed.length;
+  const unreviewed = Number.isInteger(s.unreviewed) ? s.unreviewed : total - reviewed;
+  return { reviewed, total, unreviewed };
+}
+
+/** "Eye reviewed N of M regions" — with the gap named when regions were not reviewed. */
+const eyeSentence = ({ reviewed, total, unreviewed }) =>
+  unreviewed > 0
+    ? `Eye reviewed ${reviewed} of ${nRegions(total)}; ${nRegions(unreviewed)} not reviewed (${NOT_REVIEWED}) — nothing below covers them.`
+    : `Eye reviewed ${reviewed} of ${nRegions(total)}.`;
 
 // --- reading the run ---------------------------------------------------------------------------
 
@@ -96,7 +125,9 @@ function sourceStatus(id, data) {
   else status = "pass";
   const reason = data.reason ?? checks.filter((c) => c.reason).map((c) => `${c.id}: ${c.reason}`).join("; ");
   const tally = `${errors} error, ${warns} warn${review > 0 ? `, ${review} to review` : ""}`;
-  const summary = typeof data.summary === "string" ? data.summary : [checks.map((c) => `${c.id} ${c.status}`).join(", "), tally].filter(Boolean).join(" — ");
+  const text = typeof data.summary === "string" ? data.summary : [checks.map((c) => `${c.id} ${c.status}`).join(", "), tally].filter(Boolean).join(" — ");
+  const coverage = id === "eye" ? eyeCoverage(data) : null;
+  const summary = coverage ? `${coverage.reviewed} of ${nRegions(coverage.total)} reviewed — ${text}` : text;
   return { status, summary, reason };
 }
 
@@ -238,6 +269,7 @@ function renderReport(r) {
   out.push("");
 
   out.push(`## Needs review (${r.needsReview.length})`, "", "Vision (eye), pixel and performance items flag for a human: they never pass or fail a run, never count as an attempt and never deduct Karat.", "");
+  out.push(r.eye ? eyeSentence(r.eye) : "Eye: not run — no region was reviewed.", "");
   if (r.needsReview.length === 0) out.push("None.");
   for (const item of r.needsReview) {
     out.push(`- _${item.kind}_ \`${item.id}\` — ${md(item.place)} — ${md(item.message)}${item.fix ? `\n  - fix: ${md(item.fix)}` : ""}`);
@@ -293,6 +325,18 @@ function renderReport(r) {
   return out.join("\n");
 }
 
+/** `--dry-run`: what a real run would write, as text. */
+function dryRunReport(root, run, artifacts, values) {
+  const found = ARTIFACTS.map((a) => `${a.file} ${artifacts[a.id] === undefined ? "missing" : "found"}`).join("; ");
+  const writes = values.format === "json" ? ["report.json"] : values.format === "md" ? ["report.md", "triage-input.md"] : ["report.md", "triage-input.md", "report.json"];
+  const copies = values.out && values.format !== "json" ? `, copy report.md to ${path.resolve(root, values.out)}` : "";
+  return [
+    "goldberry report — dry run: nothing is written and the run is not closed",
+    `artifacts in ${path.relative(root, run.runDir)}: ${found}`,
+    `would write ${writes.join(", ")}${copies}, then close the run`,
+  ].join("\n");
+}
+
 // --- main ---------------------------------------------------------------------------------------
 
 async function main() {
@@ -301,12 +345,20 @@ async function main() {
   if (help) return EXIT.OK;
   if (unknown.length > 0) return fail(`unknown argument: ${unknown[0]}`);
   if (!["md", "json", "all"].includes(values.format)) return fail(`--format must be md, json or all (got "${values.format}")`);
+  const dryRun = values["dry-run"] === true;
 
   let manifest;
   try {
     manifest = loadManifest(root);
   } catch (err) {
     return fail(err.message);
+  }
+  const runsDir = path.join(root, "gold", "runs");
+  if (dryRun) {
+    // A dry run never creates a run dir (openRun would when nothing is open): name what is missing.
+    const id = values.run ?? process.env.GOLDBERRY_RUN_ID ?? newestOpenRunId(runsDir);
+    if (!id) return fail(`nothing to report: no open run under ${path.relative(root, runsDir)} — ${CHECK_FIRST}`);
+    if (!fs.existsSync(path.join(runsDir, id, "pipeline.json"))) return fail(`nothing to report: ${path.join(runsDir, id)} has no check.json — ${CHECK_FIRST}`);
   }
   let run;
   let artifacts;
@@ -319,8 +371,8 @@ async function main() {
   }
   const { check, a11y, diff, eye } = artifacts;
   if (check === undefined) {
-    writeArtifact(run, "report.json", { runId: run.runId, verdict: "error", exitCode: EXIT.USAGE, sources: [], notRun: ARTIFACTS.map((a) => a.id), notVerified: ["everything — run check first"] });
-    return fail(`nothing to report: ${run.runDir} has no check.json — run "node gold/scripts/check.mjs --base <ref>" first`);
+    if (!dryRun) writeArtifact(run, "report.json", { runId: run.runId, verdict: "error", exitCode: EXIT.USAGE, sources: [], notRun: ARTIFACTS.map((a) => a.id), notVerified: ["everything — run check first"] });
+    return fail(`nothing to report: ${run.runDir} has no check.json — ${CHECK_FIRST}`);
   }
 
   // Deterministic = error/warn findings of check and diff (scripts decided). Vision output and
@@ -351,8 +403,12 @@ async function main() {
     }
   }
   const coverage = check.coverage ?? {};
+  const eyeCounts = eyeCoverage(eye);
   const notVerified = [
     ...sources.filter((s) => s.status === NOT_RUN).map((s) => `${s.id}: not run (${s.file} missing from the run dir)`),
+    ...(eyeCounts && eyeCounts.unreviewed > 0
+      ? [`eye: ${eyeCounts.reviewed} of ${nRegions(eyeCounts.total)} reviewed (${nRegions(eyeCounts.unreviewed)} not reviewed: ${NOT_REVIEWED}; see eye.json)`]
+      : []),
     ...skipped.map((s) => `${s.id}: skipped — ${s.reason}`),
     ...(coverage.acceptance ? [`acceptance examples not automated: ${coverage.acceptance.total - coverage.acceptance.automated} (manual ${coverage.acceptance.manual}, needs-decision ${coverage.acceptance.needsDecision})`] : []),
     ...(coverage.standard ? [`standard rules not compiled: ${coverage.standard.total - coverage.standard.compiled} (manual ${coverage.standard.manual})`] : []),
@@ -369,6 +425,7 @@ async function main() {
     verdict,
     exitCode,
     sources,
+    eye: eyeCounts,
     findings: { deterministic, needsReview: reviewItems(diff, reviewOnly, perfFindings) },
     coverage,
     experiments: [...(Array.isArray(check.experiments) ? check.experiments : []), ...(Array.isArray(diff?.experiments) ? diff.experiments : []), ...(Array.isArray(eye?.experiments) ? eye.experiments : [])],
@@ -378,6 +435,12 @@ async function main() {
     skipped,
     notVerified,
   };
+  if (dryRun) {
+    log.info(dryRunReport(root, run, artifacts, values));
+    log.flush();
+    resultLine("report", run.runId, { ...report, findings: [...deterministic, ...reviewOnly], parked }, { dryRun: true });
+    return EXIT.OK;
+  }
   const body = renderReport({ ...report, ...report.findings });
   if (values.format !== "json") {
     writeArtifact(run, "report.md", body, { done: "reported" });

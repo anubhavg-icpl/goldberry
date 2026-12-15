@@ -613,7 +613,12 @@ export function newRunId(date = new Date()) {
   return `${stamp.slice(0, 8)}-${stamp.slice(8)}-${crypto.randomBytes(2).toString("hex")}`;
 }
 
-function newestOpenRun(runsDir) {
+/**
+ * The newest run dir whose pipeline.json is still "open" and younger than 24 h, or null: the run
+ * a script resumes when nobody named one. Scripts that must never create a run (eye, a report
+ * dry run) ask this before openRun, which would create one instead.
+ */
+export function newestOpenRunId(runsDir) {
   if (!fs.existsSync(runsDir)) return null;
   const now = Date.now();
   let best = null;
@@ -651,7 +656,7 @@ export function openRun(root, settings, { runId, base } = {}) {
     }
     runId_ = requested;
   } else {
-    runId_ = newestOpenRun(runsDir);
+    runId_ = newestOpenRunId(runsDir);
     if (!runId_) {
       fs.mkdirSync(runsDir, { recursive: true });
       do runId_ = newRunId();
@@ -991,12 +996,14 @@ export function finish(run, { exitCode = EXIT.OK, artifact, data = {}, tracker, 
  * The machine-readable success line (stdout, no colours):
  * `<label>: <runId> karat=<k> errors=<n> warns=<n> parked=<n>[ eye=<n>]` — new findings by
  * severity; review-only findings (eye) are never errors and are counted separately.
+ * `{ dryRun: true }` marks a line nothing was written for (`<label>: <runId> DRY-RUN karat=…`),
+ * so no reader takes it for a result.
  */
-export function resultLine(label, runId, data) {
+export function resultLine(label, runId, data, { dryRun = false } = {}) {
   const findings = data.findings ?? [];
   const live = (severity) => findings.filter((f) => !isReviewOnly(f) && f.isNew !== false && f.severity === severity).length;
   const eye = findings.filter(isReviewOnly).length;
-  const line = `${label}: ${runId} karat=${data.karat ?? karat(findings, data.karatOptions ?? {})} errors=${live("error")} warns=${live("warn")} parked=${(data.parked ?? []).length}${eye > 0 ? ` eye=${eye}` : ""}`;
+  const line = `${label}: ${runId}${dryRun ? " DRY-RUN" : ""} karat=${data.karat ?? karat(findings, data.karatOptions ?? {})} errors=${live("error")} warns=${live("warn")} parked=${(data.parked ?? []).length}${eye > 0 ? ` eye=${eye}` : ""}`;
   process.stdout.write(`${line}\n`);
   return line;
 }

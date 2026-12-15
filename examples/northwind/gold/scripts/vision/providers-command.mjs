@@ -161,14 +161,19 @@ export function resolveBinary(name, env = process.env) {
   return null;
 }
 
+/** The last part of a stream, trimmed, for error messages. */
+const tail = (stream) => {
+  const text = stream.trim();
+  return text.length > STDERR_TAIL_CHARS ? `…${text.slice(-STDERR_TAIL_CHARS)}` : text;
+};
+
 /**
  * The last part of stderr, trimmed, for error messages.
  * @param {string} stderr
  * @returns {string}
  */
 export function stderrTail(stderr) {
-  const text = stderr.trim();
-  return text.length > STDERR_TAIL_CHARS ? `…${text.slice(-STDERR_TAIL_CHARS)}` : text;
+  return tail(stderr);
 }
 
 /**
@@ -205,7 +210,9 @@ export function runCommand({ provider, bin, args, cwd, timeoutMs, env }) {
       reject(failure("timeout", `timed out after ${timeoutMs}ms`));
     } else if (exitCode !== 0) {
       const how = exitCode === null ? `was killed by ${exitSignal}` : `exited with code ${exitCode}`;
-      reject(failure("exit", `${how}${stderr.trim() ? `: ${stderrTail(stderr)}` : ""}`, exitCode));
+      // A CLI that reports its errors on stdout (claude --output-format json) still gets its cause into the message.
+      const said = stderr.trim() ? stderr : stdout;
+      reject(failure("exit", `${how}${said.trim() ? `: ${tail(said)}` : ""}`, exitCode));
     } else {
       resolve({ stdout, stderr });
     }
@@ -241,6 +248,8 @@ export function runCommand({ provider, bin, args, cwd, timeoutMs, env }) {
  *  - `{promptFile}` and `{images}` get `mention` in front of each path (Pi reads files given as
  *    `@path` arguments; the Claude CLI has no image flag, so it gets `mention: ""`).
  *  - with `imagesInPrompt`, `{prompt}` is the prompt followed by the image paths as text.
+ *  - with `parseOutput`, the CLI's stdout is unwrapped first (a JSON envelope around the answer
+ *    that also names the model the CLI used).
  *
  * @param {{
  *   name: "pi"|"claude",
@@ -251,6 +260,7 @@ export function runCommand({ provider, bin, args, cwd, timeoutMs, env }) {
  *   defaultArgv: string,
  *   mention?: string,
  *   imagesInPrompt?: boolean,
+ *   parseOutput?: (stdout: string) => import("./types.mjs").AnalyzeResult,
  * }} spec
  * @returns {import("./types.mjs").VisionProvider & { executable: string, template: string }}
  */
@@ -296,7 +306,8 @@ export function createCommandProvider(spec) {
           timeoutMs: req.timeoutMs || DEFAULT_TIMEOUT_MS,
           env: process.env,
         });
-        if (!stdout.trim()) {
+        const answer = spec.parseOutput ? spec.parseOutput(stdout) : { text: stdout, model: null };
+        if (!answer.text.trim()) {
           throw new ProviderError(
             spec.name,
             "empty-output",
@@ -304,7 +315,7 @@ export function createCommandProvider(spec) {
             { stderrTail: stderr },
           );
         }
-        return stdout;
+        return answer;
       } finally {
         // Best effort: a leftover temp dir must never mask the provider's result.
         if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);

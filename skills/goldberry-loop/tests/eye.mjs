@@ -26,16 +26,18 @@ import {
   resolveBinary,
   tokenize,
 } from "../scripts/vision/providers-command.mjs";
-import { createClaudeProvider, CLAUDE_DEFAULT_ARGV } from "../scripts/vision/providers-claude.mjs";
+import { createClaudeProvider, CLAUDE_DEFAULT_ARGV, parseClaudeOutput } from "../scripts/vision/providers-claude.mjs";
 import { getProvider, selectProviderSettings } from "../scripts/vision/providers-index.mjs";
 import { createPiProvider, PI_DEFAULT_ARGV, PI_DEFAULT_MODEL, PI_INSTALL_HINT } from "../scripts/vision/providers-pi.mjs";
-import { collectRegions, regionVerdict, summarize } from "../scripts/vision/run.mjs";
+import { collectRegions, modelLabel, regionVerdict, summarize } from "../scripts/vision/run.mjs";
 import { CATEGORIES, ProviderError, RUBRIC_IDS, VisionEnvError } from "../scripts/vision/types.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const EYE = path.join(here, "..", "scripts", "eye.mjs");
+const REPORT = path.join(here, "..", "scripts", "report.mjs");
 const fixture = path.join(here, "fixtures", "eye");
 const EXAMPLE_RUN = "node gold/scripts/eye.mjs --run 20261214-101500-ab12";
+const EXAMPLE_REPORT = "node gold/scripts/report.mjs --run 20260101-120000-ab12";
 const REGION_ORDER = ["checkout/r-1", "checkout/r-2", "alerts/r-1", "dashboard/r-2", "dashboard/r-1"];
 
 // --- workspace: the fake CLIs get an absolute node shebang so the tests need nothing on PATH ----
@@ -76,6 +78,33 @@ function eye(args, { root, mode = "good", bin = binDir, env = {}, runId = "r-eye
   });
   const file = path.join(runsDir(root), runId, "eye.json");
   return { code: out.status, stdout: out.stdout, stderr: out.stderr, json: existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null };
+}
+
+/** Runs report.mjs on run `id` of `root` (the newest open run when `id` is null); reads report.md / report.json when they exist. */
+function report(root, id, args = []) {
+  const out = spawnSync(process.execPath, [REPORT, ...(id ? ["--run", id] : []), ...args], {
+    cwd: root,
+    env: { PATH: binDir, HOME: workspace, NO_COLOR: "1" },
+    encoding: "utf8",
+  });
+  const dir = path.join(runsDir(root), id ?? "none");
+  const text = (name) => (existsSync(path.join(dir, name)) ? readFileSync(path.join(dir, name), "utf8") : null);
+  return { code: out.status, stdout: out.stdout, stderr: out.stderr, md: text("report.md"), json: text("report.json") ? JSON.parse(text("report.json")) : null };
+}
+
+/** The least check.json report.mjs accepts: one passing check, no findings. */
+const withCheck = (root, id) =>
+  writeFileSync(
+    path.join(runsDir(root), id, "check.json"),
+    JSON.stringify({ runId: id, base: null, checks: [{ id: "slop", status: "pass", summary: "0 finding(s)", findings: [] }], findings: [], parked: [], karat: 24, exitCode: 0, coverage: {} }),
+  );
+
+/** A fake CLI in the test workspace: `source` runs under the test's node, with the fakes' argv conventions. */
+function fakeBin(name, source) {
+  const file = path.join(binDir, name);
+  writeFileSync(file, `#!${process.execPath}\n${source}`);
+  chmodSync(file, 0o755);
+  return file;
 }
 
 /** Runs `fn` with temporary environment variables. */
@@ -591,10 +620,11 @@ try {
   await test("provider: the Pi default call is the verified argv with @promptFile and @images", async () => {
     const argsFile = path.join(workspace, "pi-args.jsonl");
     const out = await withEnv({ PATH: binDir, FAKE_PI_MODE: "good", FAKE_PI_ARGS_FILE: argsFile }, async () => {
-      const stdout = await createPiProvider({}).analyze(request());
-      return { stdout, call: JSON.parse(readFileSync(argsFile, "utf8")) };
+      const answer = await createPiProvider({}).analyze(request());
+      return { text: answer.text, model: answer.model, call: JSON.parse(readFileSync(argsFile, "utf8")) };
     });
-    assert.equal(JSON.parse(out.stdout).findings.length, 2);
+    assert.equal(JSON.parse(out.text).findings.length, 2);
+    assert.equal(out.model, null); // plain text names no model: eye.json records the one that was asked for
     const [argv, prompt] = [out.call.argv, out.call.prompt];
     assert.equal(argv.length, 12);
     assert.deepEqual(argv.slice(0, 9), ["-p", "--no-session", "--no-extensions", "--no-mcp", "--no-context-files", "--tools", "read", "--model", "zai/glm-5.4"]);
@@ -622,9 +652,27 @@ try {
       await createClaudeProvider({}).analyze(request());
       return JSON.parse(readFileSync(argsFile, "utf8"));
     });
-    assert.equal(CLAUDE_DEFAULT_ARGV, "claude -p {prompt}");
-    assert.deepEqual(call.argv, ["-p", `${request().prompt}\n\nImages:\n${IMAGES.join("\n")}`]);
-    assert.equal(call.prompt, call.argv[1]);
+    // --output-format json: the answer comes wrapped in an envelope that also names the model (parseClaudeOutput)
+    assert.equal(CLAUDE_DEFAULT_ARGV, "claude -p --output-format json {prompt}");
+    assert.deepEqual(call.argv, ["-p", "--output-format", "json", `${request().prompt}\n\nImages:\n${IMAGES.join("\n")}`]);
+  });
+
+  await test("provider: parseClaudeOutput unwraps the JSON envelope and names its model; anything else is the answer itself", () => {
+    const answer = JSON.stringify({ findings: [{ element: 1, bbox: null, category: "clipping", severity: "low", confidence: 0.5, evidence: "cut", expected: "" }] });
+    const envelope = { type: "result", subtype: "success", is_error: false, result: answer, modelUsage: { "claude-opus-5-5": { inputTokens: 10, outputTokens: 5 } }, session_id: "s" };
+    assert.deepEqual(parseClaudeOutput(JSON.stringify(envelope)), { text: answer, model: "claude-opus-5-5" });
+    assert.deepEqual(parseClaudeOutput(JSON.stringify({ ...envelope, modelUsage: { "claude-opus-5-5": {}, "claude-sonnet-5": {} } })), { text: answer, model: "claude-opus-5-5,claude-sonnet-5" });
+    // no model named: the text is kept, the model is not invented
+    assert.deepEqual(parseClaudeOutput(JSON.stringify({ ...envelope, modelUsage: undefined })), { text: answer, model: null });
+    // not an envelope (a bare answer object, prose): the output is the answer itself
+    for (const stdout of [answer, "Looks fine."]) {
+      assert.deepEqual(parseClaudeOutput(stdout), { text: stdout, model: null });
+    }
+    // modelLabel: what the CLI reported, else what it was asked for, else "cli-default" — never ""
+    const claude = createClaudeProvider({});
+    assert.equal(modelLabel(claude), "cli-default");
+    assert.equal(modelLabel(claude, new Set(["claude-opus-5-5"])), "claude-opus-5-5");
+    assert.equal(modelLabel(createPiProvider({})), PI_DEFAULT_MODEL);
   });
 
   await test("provider: a missing binary is a ProviderError with the verified install hint", async () => {
@@ -689,7 +737,7 @@ try {
     });
     const found = await withEnv({ PATH: binDir, GOLDBERRY_VISION_BIN: "" }, async () => {
       const provider = getProvider(vision);
-      return { name: provider.name, raw: typeof (await provider.analyze(request())) };
+      return { name: provider.name, raw: typeof (await provider.analyze(request())).text };
     });
     assert.deepEqual(found, { name: "pi", raw: "string" });
   });
@@ -708,8 +756,9 @@ try {
       configured: false,
     });
     const claude = getProvider({ ...vision, second: null }, "claude");
-    assert.equal(claude.template, "claude -p {prompt}");
-    assert.equal(claude.model, "");
+    assert.equal(claude.template, "claude -p --output-format json {prompt}");
+    assert.equal(claude.model, ""); // unconfigured: the CLI picks its own, so {model} is never passed as "cli-default"
+    assert.equal(modelLabel(claude), "cli-default");
   });
 
   // ------------------------------------------------------------------ run: pure parts
@@ -755,6 +804,7 @@ try {
     ]);
     assert.deepEqual(summary, {
       regions: 4,
+      total: 4,
       reviewed: 3,
       unreviewed: 1,
       finding: 2,
@@ -763,6 +813,7 @@ try {
     });
     assert.deepEqual(summarize([{ status: "reviewed", findings: [], experiment: { flag: "f", variant: "B" } }], true), {
       regions: 1,
+      total: 1,
       reviewed: 1,
       unreviewed: 0,
       finding: 0,
@@ -770,6 +821,9 @@ try {
       verdicts: { pass: 1, fail: 0, inconclusive: 0 },
       deltas: 1,
     });
+    // the run had 6 regions and the cap left 4 out: unreviewed counts them with the one that failed
+    const capped = summarize([reviewed([finding("eye.clipping", "confirmed")]), { status: "unreviewed", findings: [] }], false, 6);
+    assert.deepEqual([capped.regions, capped.total, capped.reviewed, capped.unreviewed], [2, 6, 1, 5]);
   });
 
   // ------------------------------------------------------------------ eye.mjs end to end
@@ -786,14 +840,18 @@ try {
     assert.equal(run.json.findings.length, 10);
     assert.equal(run.json.exitCode, 0);
     assert.equal(run.json.summary.regions, 5);
+    assert.equal(run.json.summary.total, 5);
     assert.equal(run.json.summary.reviewed, 5);
     assert.equal(run.json.summary.unreviewed, 0);
     assert.equal(run.json.summary.finding, 0);
     assert.equal(run.json.summary.review, 10);
     assert.deepEqual(run.json.summary.verdicts, { pass: 0, fail: 4, inconclusive: 1 });
     assert.equal(lastLine(run.stderr), "eye: 5 region(s): 0 pass, 4 fail, 1 inconclusive");
-    // the success line summarizes the review: eye never fails, so there is no karat or error count
-    assert.equal(run.stdout, "eye: r-eye01 regions=5 findings=0 inconclusive=1\n");
+    // the success line summarizes the review: eye never fails, so there is no karat or error count.
+    // findings= counts every finding in eye.json, whatever its severity or triage; confirmed= only
+    // appears for consensus items; unreviewed= is 0 when every region was reviewed
+    assert.equal(run.stdout, "eye: r-eye01 regions=5 findings=10 unreviewed=0 inconclusive=1\n");
+    assert.doesNotMatch(run.stdout, /confirmed=/);
     assert.match(run.stderr, /^run r-eye01 -> gold\/runs\/r-eye01\n/);
     assert.match(run.stderr, /▸ eye: reviewing 5 region\(s\) with pi/);
   });
@@ -880,11 +938,16 @@ try {
     assert.equal(capped.code, 0);
     assert.deepEqual(capped.json.regions.map(nameOf), ["checkout/r-1", "checkout/r-2"]);
     assert.match(capped.stderr, /eye: 5 region\(s\) to review; reviewing the 2 most important/);
+    // the cap leaves 3 of the 5 regions unreviewed: eye.json and the summary line both say so
+    assert.deepEqual(capped.json.summary, { regions: 2, total: 5, reviewed: 2, unreviewed: 3, finding: 0, review: 4, verdicts: { pass: 0, fail: 2, inconclusive: 0 } });
+    assert.equal(capped.stdout, "eye: r-eye01 regions=2 findings=4 unreviewed=3 inconclusive=0\n");
     patchJson(manifestOf(root), (manifest) => (manifest.settings.vision.maxRegions = 3));
     const bySetting = eye(["--run", "r-eye01"], { root });
     assert.deepEqual(bySetting.json.regions.map(nameOf), ["checkout/r-1", "checkout/r-2", "alerts/r-1"]);
+    assert.equal(bySetting.stdout, "eye: r-eye01 regions=3 findings=6 unreviewed=2 inconclusive=1\n");
     const over = eye(["--run", "r-eye01", "--regions", "50"], { root });
     assert.equal(over.json.regions.length, 5);
+    assert.equal(over.stdout, "eye: r-eye01 regions=5 findings=10 unreviewed=0 inconclusive=1\n");
     // a diff.json with an experiments array but no delta reports deltas=0
     patchJson(path.join(runsDir(root), "r-eye01", "diff.json"), (diff) => (diff.experiments = []));
     const none = eye(["--run", "r-eye01"], { root });
@@ -902,7 +965,7 @@ try {
     assert.equal(out.code, 0);
     assert.deepEqual(out.json.regions.map(nameOf), DELTA_ORDER);
     assert.equal(lastLine(out.stderr), "eye: 7 region(s): 0 pass, 6 fail, 1 inconclusive deltas=2");
-    assert.equal(out.stdout, "eye: r-eye01 regions=7 findings=0 inconclusive=1 deltas=2\n");
+    assert.equal(out.stdout, "eye: r-eye01 regions=7 findings=14 unreviewed=0 inconclusive=1 deltas=2\n");
     assert.equal(out.json.summary.regions, 7);
     assert.equal(out.json.summary.deltas, 2);
     assert.deepEqual(out.json.summary.verdicts, { pass: 0, fail: 6, inconclusive: 1 });
@@ -974,9 +1037,12 @@ try {
     assert.equal(both.json.summary.deltas, 1);
     // alerts is no longer "every finding contradicted": the second provider's extra item has no DOM rule
     assert.equal(lastLine(both.stderr), "eye: 6 region(s): 0 pass, 6 fail, 0 inconclusive deltas=1");
+    // findings= counts all 18 items, confirmed= only the 5 both providers flagged; deltas=1 as before
+    assert.equal(both.stdout, "eye: r-eye01 regions=6 findings=18 unreviewed=1 inconclusive=0 confirmed=5 deltas=1\n");
     const capped = eye(["--run", "r-eye01", "--regions", "2"], { root });
     assert.deepEqual(capped.json.regions.map(nameOf), ["checkout/r-1", "checkout/r-2"]);
     assert.equal(lastLine(capped.stderr), "eye: 2 region(s): 0 pass, 2 fail, 0 inconclusive deltas=0");
+    assert.equal(capped.stdout, "eye: r-eye01 regions=2 findings=4 unreviewed=5 inconclusive=0 deltas=0\n");
   });
 
   await test("eye: fenced output reviews the same as plain JSON", () => {
@@ -1008,6 +1074,7 @@ try {
     assert.match(garbage.stderr, /error: none of the 5 region\(s\) could be reviewed .* Example: node gold\/scripts\/eye\.mjs --run 20261214-101500-ab12\n/);
     assert.equal(lastLine(garbage.stderr), "eye: 5 region(s): 0 pass, 0 fail, 5 inconclusive");
     assert.equal(garbage.stdout, "");
+    assert.deepEqual([garbage.json.summary.total, garbage.json.summary.reviewed, garbage.json.summary.unreviewed], [5, 0, 5]); // unusable output counts as unreviewed
   });
 
   await test("eye: one invalid item is dropped and reported; the region is inconclusive", () => {
@@ -1061,8 +1128,11 @@ try {
     const both = eye(["--run", "r-eye01", "--regions", "1", "--consensus"], { root: project("consensus") });
     assert.equal(both.code, 0);
     assert.equal(both.json.providers.second, "claude");
-    assert.equal(both.json.models.second, "");
+    assert.equal(both.json.models.second, "cli-default"); // the fake claude names no model: never ""
+    assert.deepEqual(both.json.models, { primary: "zai/glm-5.4", second: "cli-default" });
     assert.equal(both.json.providers.primary, "pi");
+    // confirmed= appears exactly when consensus confirmed an item
+    assert.equal(both.stdout, "eye: r-eye01 regions=1 findings=3 unreviewed=4 inconclusive=0 confirmed=1\n");
     assert.deepEqual(
       both.json.regions[0].findings.map((f) => [f.category, f.element, f.triage, f.flags, f.domCheck.status, f.confidence]),
       [
@@ -1097,6 +1167,7 @@ try {
         [3, "finding", ["second"]],
       ],
     );
+    assert.equal(any.stdout, "eye: r-eye01 regions=1 findings=3 unreviewed=4 inconclusive=0 confirmed=3\n");
   });
 
   await test("eye: a reviewed region without findings is a pass; the success line counts zero findings", () => {
@@ -1112,7 +1183,7 @@ try {
     assert.deepEqual(clean.json.findings, []);
     assert.deepEqual(clean.json.summary.verdicts, { pass: 2, fail: 0, inconclusive: 0 });
     assert.equal(lastLine(clean.stderr), "eye: 2 region(s): 2 pass, 0 fail, 0 inconclusive");
-    assert.equal(clean.stdout, "eye: r-eye01 regions=2 findings=0 inconclusive=0\n");
+    assert.equal(clean.stdout, "eye: r-eye01 regions=2 findings=0 unreviewed=3 inconclusive=0\n"); // --regions 2 of 5: findings=0, no confirmed=
   });
 
   await test("eye: a second provider that fails leaves every primary flag a review and says so", () => {
@@ -1155,6 +1226,8 @@ try {
     const claude = eye(["--run", "r-eye01", "--regions", "1", "--provider", "claude"], { root: project("provider-claude") });
     assert.equal(claude.code, 0);
     assert.deepEqual(claude.json.providers, { primary: "claude" });
+    assert.deepEqual(claude.json.models, { primary: "cli-default" }); // an unconfigured claude that names no model: never ""
+    assert.equal(claude.stdout, "eye: r-eye01 regions=1 findings=2 unreviewed=4 inconclusive=0\n");
     assert.deepEqual(
       claude.json.regions[0].findings.map((f) => [f.category, f.element, f.triage]),
       [
@@ -1163,6 +1236,163 @@ try {
       ],
     );
     assert.match(claude.stderr, /▸ eye: reviewing 1 region\(s\) with claude/);
+  });
+
+  await test("eye: a provider error on one region counts it as unreviewed; the other regions are reviewed", () => {
+    // fails on its first call only (checkout/r-1 comes first), then answers "clean"
+    const counter = path.join(workspace, "flaky-calls");
+    fakeBin(
+      "pi-flaky",
+      `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+const counter = ${JSON.stringify(counter)};
+const calls = existsSync(counter) ? readFileSync(counter, "utf8").length : 0;
+appendFileSync(counter, "x");
+if (calls === 0) {
+  process.stderr.write("pi: 500 Server Error\\n");
+  process.exitCode = 1;
+} else process.stdout.write('{ "findings": [] }');
+`,
+    );
+    const root = project("flaky");
+    patchJson(manifestOf(root), (manifest) => (manifest.settings.vision.primary.command = "pi-flaky -p {promptFile} {images} --model {model}"));
+    const out = eye(["--run", "r-eye01"], { root, mode: "clean" });
+    assert.equal(out.code, 0);
+    assert.equal(out.json.regions[0].status, "unreviewed");
+    assert.equal(out.json.regions[0].error, 'vision provider "pi" exited with code 1: pi: 500 Server Error');
+    assert.equal(out.json.regions.slice(1).every((region) => region.status === "reviewed" && region.verdict === "pass"), true);
+    assert.deepEqual(out.json.summary, { regions: 5, total: 5, reviewed: 4, unreviewed: 1, finding: 0, review: 0, verdicts: { pass: 4, fail: 0, inconclusive: 1 } });
+    assert.equal(out.stdout, "eye: r-eye01 regions=4 findings=0 unreviewed=1 inconclusive=1\n");
+  });
+
+  await test("eye: a CLI that reports its model gets it recorded; one that fails on stdout gets its message into the error", () => {
+    // what `claude -p --output-format json` prints: { type: "result", result: "<the answer>", modelUsage: { <model>: … } }
+    const answer = JSON.stringify({
+      findings: [{ element: 1, bbox: null, category: "clipping", severity: "medium", confidence: 0.7, evidence: 'Button "Submit" is clipped', expected: "The whole label is visible" }],
+    });
+    fakeBin(
+      "claude-json",
+      `import { appendFileSync } from "node:fs";
+if (process.env.FAKE_CLAUDE_JSON_MODE === "fail") {
+  process.stdout.write(${JSON.stringify(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: "Not logged in | Please run /login" }))});
+  process.exitCode = 1;
+} else {
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: ${JSON.stringify(answer)}, modelUsage: { "claude-opus-5-5": { inputTokens: 12 } } }));
+}
+if (process.env.FAKE_PI_ARGS_FILE) appendFileSync(process.env.FAKE_PI_ARGS_FILE, JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");
+`,
+    );
+    const claudeJson = (name) => {
+      const root = project(name);
+      patchJson(manifestOf(root), (manifest) => (manifest.settings.vision.primary = { provider: "claude", model: "", command: "claude-json -p --output-format json {prompt}", timeoutMs: 20000 }));
+      return root;
+    };
+    const argsFile = path.join(workspace, "claude-json-args.jsonl");
+    const out = eye(["--run", "r-eye01", "--regions", "1"], { root: claudeJson("claude-json"), env: { FAKE_PI_ARGS_FILE: argsFile } });
+    assert.equal(out.code, 0, out.stderr);
+    assert.deepEqual(out.json.models, { primary: "claude-opus-5-5" }); // the model the CLI reported, not one that was configured
+    assert.equal(out.json.findings.length, 1); // the answer was unwrapped from the envelope
+    assert.equal(out.json.findings[0].category, "clipping");
+    assert.equal(out.stdout, "eye: r-eye01 regions=1 findings=1 unreviewed=4 inconclusive=0\n");
+    const argv = JSON.parse(readFileSync(argsFile, "utf8")).argv;
+    assert.deepEqual(argv.slice(0, 3), ["-p", "--output-format", "json"]);
+    assert.equal(argv.length, 4); // then the prompt, with the image paths inside
+    // the error of a CLI that reports on stdout is not lost
+    const failed = eye(["--run", "r-eye01", "--regions", "1"], { root: claudeJson("claude-json-fail"), env: { FAKE_CLAUDE_JSON_MODE: "fail" } });
+    assert.equal(failed.code, 2);
+    assert.match(failed.json.regions[0].error, /^vision provider "claude" exited with code 1: .*Not logged in \| Please run \/login/);
+  });
+
+  await test("eye: --dry-run validates the run and prints the plan without calling or writing anything", () => {
+    const root = project("dry-run");
+    const argsFile = path.join(workspace, "dry-run-args.jsonl");
+    const before = readdirSync(path.join(runsDir(root), "r-eye01")).sort();
+    const plan = eye(["--dry-run", "--run", "r-eye01", "--regions", "2"], { root, env: { FAKE_PI_ARGS_FILE: argsFile } });
+    assert.equal(plan.code, 0, plan.stderr);
+    assert.match(plan.stderr, /^run r-eye01 -> gold\/runs\/r-eye01\n/);
+    assert.match(plan.stderr, /goldberry eye — dry run: no provider is called, eye.json is not written\n/);
+    assert.match(plan.stderr, /5 region\(s\) to review in gold\/runs\/r-eye01; the cap \(2\) would review the 2 most important\n/);
+    assert.match(plan.stderr, /would review: checkout\/r-1, checkout\/r-2\n/);
+    assert.match(plan.stderr, /would ask pi once per region: pi -p --no-session --no-extensions --no-mcp --no-context-files --tools read --model \{model\} \{promptFile\} \{images\}\n/);
+    assert.match(plan.stderr, /would write gold\/runs\/r-eye01\/eye\.json\n$/);
+    assert.equal(plan.stdout, "eye: r-eye01 DRY-RUN would-review=2 of=5 provider=pi model=zai/glm-5.4\n");
+    assert.equal(existsSync(path.join(runsDir(root), "r-eye01", "eye.json")), false);
+    assert.equal(existsSync(argsFile), false); // the provider was never called
+    assert.deepEqual(readdirSync(path.join(runsDir(root), "r-eye01")).sort(), before);
+    // consensus names both providers; an unconfigured claude shows the model a real run would fall back to
+    const both = eye(["--dry-run", "--run", "r-eye01", "--consensus"], { root });
+    assert.equal(both.code, 0);
+    assert.equal(both.stdout, "eye: r-eye01 DRY-RUN would-review=5 of=5 provider=pi+claude model=zai/glm-5.4+cli-default\n");
+    assert.match(both.stderr, /would ask claude once per region: claude -p --output-format json \{prompt\}\n/);
+    // a missing input stays exit 2 and names it and the command that produces it
+    const noDiff = eye(["--dry-run", "--run", "r-nodiff"], { root, runId: "r-nodiff" });
+    assert.equal(noDiff.code, 2);
+    assert.equal(lastLine(noDiff.stderr), `error: run r-nodiff has no diff.json — produced by \`node gold/scripts/diff.mjs --base <ref>\`; run the diff first Example: ${EXAMPLE_RUN}`);
+    const noBinary = eye(["--dry-run", "--run", "r-eye01"], { root, bin: emptyDir });
+    assert.equal(noBinary.code, 2);
+    assert.match(lastLine(noBinary.stderr), /^error: vision provider "pi" is selected but its binary "pi" was not found on PATH\. Install it with `npm i -g --ignore-scripts @earendil-works\/pi-coding-agent@1\.10\.0`/);
+    assert.equal(existsSync(path.join(runsDir(root), "r-nodiff", "eye.json")), false);
+  });
+
+  await test("report: states N of M regions reviewed in the Summary, Needs review and NOT verified, from eye.json's counts", () => {
+    const partial = project("report-partial");
+    eye(["--run", "r-eye01", "--regions", "2"], { root: partial });
+    withCheck(partial, "r-eye01");
+    const r = report(partial, "r-eye01");
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.json.eye, { reviewed: 2, total: 5, unreviewed: 3 });
+    assert.match(r.md, /\| eye \(vision review of the crops\) \| review \| 2 of 5 regions reviewed — 0 error, 0 warn, 4 to review \|/);
+    assert.match(r.md, /## Needs review \(4\)\n\n[^\n]+\n\nEye reviewed 2 of 5 regions; 3 regions not reviewed \(cap reached, provider error or unusable output\) — nothing below covers them\.\n/);
+    assert.match(r.md, /- eye: 2 of 5 regions reviewed \(3 regions not reviewed: cap reached, provider error or unusable output; see eye\.json\)\n/);
+    // fully reviewed: the gap is gone and NOT verified has no eye line
+    const full = project("report-full");
+    eye(["--run", "r-eye01"], { root: full });
+    withCheck(full, "r-eye01");
+    const done = report(full, "r-eye01");
+    assert.deepEqual(done.json.eye, { reviewed: 5, total: 5, unreviewed: 0 });
+    assert.match(done.md, /\nEye reviewed 5 of 5 regions\.\n/);
+    assert.doesNotMatch(done.md, /not reviewed/);
+    assert.doesNotMatch(done.md, /- eye: /);
+    // without eye.json nothing was reviewed, and NOT verified keeps saying eye did not run
+    const none = project("report-no-eye");
+    withCheck(none, "r-eye01");
+    const absent = report(none, "r-eye01");
+    assert.equal(absent.json.eye, null);
+    assert.match(absent.md, /\nEye: not run — no region was reviewed\.\n/);
+    assert.match(absent.md, /- eye: not run \(eye\.json missing from the run dir\)\n/);
+  });
+
+  await test("report: --dry-run checks the run and prints what it would write; a missing run or check.json is exit 2 and creates nothing", () => {
+    const root = project("report-dry-run");
+    withCheck(root, "r-eye01");
+    eye(["--run", "r-eye01", "--regions", "1"], { root });
+    const before = readdirSync(path.join(runsDir(root), "r-eye01")).sort();
+    const plan = report(root, "r-eye01", ["--dry-run", "--out", "gold/comment.md"]);
+    assert.equal(plan.code, 0, plan.stderr);
+    assert.match(plan.stderr, /goldberry report — dry run: nothing is written and the run is not closed\n/);
+    assert.match(plan.stderr, /artifacts in gold\/runs\/r-eye01: check\.json found; a11y-result\.json missing; diff\.json found; eye\.json found\n/);
+    assert.match(plan.stderr, /would write report\.md, triage-input\.md, report\.json, copy report\.md to .*\/gold\/comment\.md, then close the run\n$/);
+    assert.equal(plan.stdout, "report: r-eye01 DRY-RUN karat=24 errors=0 warns=0 parked=0 eye=2\n");
+    assert.deepEqual(readdirSync(path.join(runsDir(root), "r-eye01")).sort(), before); // no report.md, no report.json, no triage-input.md
+    assert.equal(JSON.parse(readFileSync(path.join(runsDir(root), "r-eye01", "pipeline.json"), "utf8")).status, "open");
+    assert.equal(existsSync(path.join(root, "gold", "comment.md")), false);
+    // a run without check.json: the artifact and the command that writes it are named, and nothing is written
+    const bare = project("report-dry-run-bare");
+    const bareBefore = readdirSync(path.join(runsDir(bare), "r-eye01")).sort();
+    const noCheck = report(bare, "r-eye01", ["--dry-run"]);
+    assert.equal(noCheck.code, 2);
+    assert.equal(lastLine(noCheck.stderr), `error: nothing to report: ${path.join(runsDir(bare), "r-eye01")} has no check.json — run "node gold/scripts/check.mjs --base <ref>" first Example: ${EXAMPLE_REPORT}`);
+    assert.deepEqual(readdirSync(path.join(runsDir(bare), "r-eye01")).sort(), bareBefore); // the real run writes report.json here; a dry run writes nothing
+    // no open run at all, or a run dir that does not exist: exit 2 and no run dir is created (the real run creates one)
+    const closed = project("report-dry-run-closed");
+    for (const id of ["r-eye01", "r-nodiff"]) patchJson(path.join(runsDir(closed), id, "pipeline.json"), (pipeline) => (pipeline.status = "closed"));
+    const runsBefore = readdirSync(runsDir(closed)).sort();
+    const noRun = report(closed, null, ["--dry-run"]);
+    assert.equal(noRun.code, 2);
+    assert.equal(lastLine(noRun.stderr), `error: nothing to report: no open run under gold/runs — run "node gold/scripts/check.mjs --base <ref>" first Example: ${EXAMPLE_REPORT}`);
+    const missing = report(closed, "r-missing", ["--dry-run"]);
+    assert.equal(missing.code, 2);
+    assert.equal(lastLine(missing.stderr), `error: nothing to report: ${path.join(runsDir(closed), "r-missing")} has no check.json — run "node gold/scripts/check.mjs --base <ref>" first Example: ${EXAMPLE_REPORT}`);
+    assert.deepEqual(readdirSync(runsDir(closed)).sort(), runsBefore);
   });
 
   await test("eye: P7 — injected model output cannot pass a region or change the exit code", () => {
@@ -1185,7 +1415,7 @@ try {
     assert.equal(noDiff.json, null);
     assert.equal(
       lastLine(noDiff.stderr),
-      "error: run r-nodiff has no diff.json; run the diff first Example: node gold/scripts/eye.mjs --run 20261214-101500-ab12",
+      "error: run r-nodiff has no diff.json — produced by `node gold/scripts/diff.mjs --base <ref>`; run the diff first Example: node gold/scripts/eye.mjs --run 20261214-101500-ab12",
     );
     assert.match(noDiff.stderr, /^run r-nodiff -> gold\/runs\/r-nodiff\n/);
     const viaEnv = eye([], { root: project("nodiff-env"), env: { GOLDBERRY_RUN_ID: "r-nodiff" }, runId: "r-nodiff" });
@@ -1221,7 +1451,7 @@ try {
       assert.match(helped.stdout, /^Usage: node gold\/scripts\/eye\.mjs \[flags\]\n/);
       assert.ok(helped.stdout.split("\n").filter((line) => /^\s+node gold\/scripts\/eye\.mjs /.test(line)).length >= 3, "three examples");
       assert.ok(helped.stdout.includes(EXAMPLE_RUN));
-      for (const flag of ["--run", "--regions", "--consensus", "--provider", "--help"]) assert.ok(helped.stdout.includes(flag), flag);
+      for (const flag of ["--run", "--regions", "--consensus", "--provider", "--dry-run", "--help"]) assert.ok(helped.stdout.includes(flag), flag);
       assert.equal(helped.stderr, "");
     }
   });
@@ -1283,7 +1513,7 @@ try {
     utimesSync(path.join(runsDir(root), "r-eye01"), new Date(Date.now() - 30_000), new Date(Date.now() - 30_000));
     const out = eye([], { root });
     assert.equal(out.code, 0);
-    assert.equal(out.stdout, "eye: r-eye01 regions=5 findings=0 inconclusive=1\n");
+    assert.equal(out.stdout, "eye: r-eye01 regions=5 findings=10 unreviewed=0 inconclusive=1\n");
     assert.equal(out.json.runId, "r-eye01");
     const nodiffNewest = project("newest-nodiff");
     utimesSync(path.join(runsDir(nodiffNewest), "r-nodiff"), new Date(), new Date());

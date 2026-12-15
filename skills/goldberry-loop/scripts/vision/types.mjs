@@ -84,12 +84,21 @@ export const INVALID_OUTPUT_RULE = "eye.invalid-output";
  */
 
 /**
+ * What a provider CLI answered.
+ * @typedef {object} AnalyzeResult
+ * @property {string} text   the model's answer, as the CLI printed it
+ * @property {string|null} model   the model the CLI reports it used, when its output names one
+ */
+
+/**
  * A vision backend wrapped as a CLI that prints the model's answer on stdout.
+ * `model` is the model asked for ("" when the CLI picks its own); the one it used is in
+ * AnalyzeResult.model.
  * @typedef {object} VisionProvider
  * @property {"pi"|"claude"} name
  * @property {string} model
  * @property {string} installHint  how to install the CLI
- * @property {(req: AnalyzeRequest) => Promise<string>} analyze  throws a ProviderError
+ * @property {(req: AnalyzeRequest) => Promise<AnalyzeResult>} analyze  throws a ProviderError
  * @property {() => string | null} resolveBinary
  */
 

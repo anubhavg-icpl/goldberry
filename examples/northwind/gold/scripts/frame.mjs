@@ -115,6 +115,12 @@ function summarize(name, run, exit) {
     const n = count((f) => f.severity === severity);
     if (n > 0) parts.push(`${n} ${noun}${n === 1 ? "" : "s"}`);
   }
+  // eye.json's region counts travel with the stage line: a review that skipped regions never reads as clean.
+  const s = name === "eye" ? data.summary : null;
+  if (Number.isInteger(s?.reviewed)) {
+    const total = Number.isInteger(s.total) ? s.total : (Array.isArray(data.regions) ? data.regions.length : s.reviewed);
+    parts.push(`${s.reviewed} of ${total} region(s) reviewed`);
+  }
   const parked = count((f) => f.status === "parked");
   if (parked > 0) parts.push(`${parked} parked`);
   const detail = parts.join(", ") || `${findings.length} findings`;
