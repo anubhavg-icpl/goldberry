@@ -35,7 +35,7 @@ Work lands in lanes. Stay inside yours; ask the owner of another lane (or open a
 | examples | `examples/northwind/**` |
 | templates | `skills/goldberry-standard/templates/**` |
 
-Scripts are `skills/goldberry-loop/scripts/<module>.mjs` (plain Node ESM). Tests are `skills/goldberry-loop/tests/{core,browser,diff,eye,frame}.mjs`, run by `scripts/selftest.mjs`; put a module's tests in the file of its lane.
+Scripts are `skills/goldberry-loop/scripts/<module>.mjs` (plain Node ESM). Tests are `skills/goldberry-loop/tests/{core,browser,diff,eye,frame,skills}.mjs`, run by `scripts/selftest.mjs`; put a module's tests in the file of its lane.
 
 ## Rules
 

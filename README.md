@@ -54,17 +54,17 @@ Each step is a skill (`skills/goldberry-<step>/SKILL.md`) that tells the agent w
 **Install the skills, then ask your agent to run `goldberry-discover`.**
 
 ```bash
-npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y      # every harness (Node >= 22.20)
+npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y      # .agents/skills/ plus a Claude Code symlink (Node >= 22.20)
 npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -a cursor -y  # one harness
 ```
 
-Or use the Claude Code or Cursor plugin marketplace: [docs/install.md](docs/install.md). Prerequisites for the scripts the agent will copy in: Node >= 20 and [agent-browser](https://github.com/vercel-labs/agent-browser) (`npm install -g agent-browser && agent-browser install`).
+Or use the Claude Code or Cursor plugin marketplace: [docs/install.md](docs/install.md). Prerequisites for the scripts the agent will copy in: Node >= 20 and [agent-browser](https://github.com/vercel-labs/agent-browser) (`npm install -g agent-browser && agent-browser install`). `--eye` additionally needs a vision provider (below).
 
 Ask your agent: **"run goldberry-discover"**. It maps the app, writes acceptance examples from the spec, and asks you to approve them. The `goldberry-standard` skill's setup step copies the helper scripts into `gold/scripts/`. From then on the agent runs the frame on every change.
 
 ## Verified
 
-The pack was run end to end with agent-browser 0.45.0: `selftest: 5 file(s) passed`, and the example project scores `VERDICT: PASS karat=24` clean and `VERDICT: FIX karat=14` after its seeded regressions ([Try it on the example](#try-it-on-the-example)).
+The pack was run end to end with agent-browser 0.45.0: `selftest: 6 file(s) passed`, and the example project scores `VERDICT: PASS karat=24` clean and `VERDICT: FIX karat=14` after its seeded regressions ([Try it on the example](#try-it-on-the-example)).
 
 ## Agents run in loops
 
@@ -78,13 +78,15 @@ stage <name>: <exit> (<summary>)        # one per stage
 VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir>
 ```
 
-`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`.
+`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`. `eye.mjs --dry-run` and `report.mjs --dry-run` validate one run and print their plan with exit 0.
 
 ```bash
 node gold/scripts/frame.mjs                               # check -> diff -> report
 node gold/scripts/frame.mjs --eye                         # adds the vision review
 node gold/scripts/frame.mjs --level full --experiments all --eye   # nightly: everything, every variant
 ```
+
+`--eye` needs a vision provider that a human installs and configures: Pi with a Z.ai key (`npm i -g --ignore-scripts @earendil-works/pi-coding-agent`) or the Claude CLI (`eye.mjs --provider claude`). Without one the frame exits 2 (environment error) and writes no report; goldberry never installs it.
 
 The loop state lives in `gold/loop.json` — `{ loopId, state, frameCount, maxFrames, lastExit, lastRunId, lastKarat, history }` — with states `idle | fix | env-error | parked | done`. The agent reads the state; it never decides it.
 
@@ -130,10 +132,10 @@ All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/
 | `frame.mjs` | `[--base REF] [--level quick\|standard\|full] [--experiments <flags\|all>] [--eye] [--skip check,diff,eye,report] [--reset] [--out PATH]` | The full frame in one run dir, ending with the `VERDICT:` line. |
 | `check.mjs` | `[--base REF] [--level …] [--only slop,openapi,trace,guard,a11y,tests,phase,bombadil] [--experiments …] [--fail-on error\|warn] [--reset-attempts]` | Static, accessibility and test checks. |
 | `diff.mjs` | `[--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--experiments …]` | Baseline-vs-candidate visual and API diff, performance budgets. |
-| `eye.mjs` | `[--run ID] [--regions N] [--consensus] [--provider pi\|claude]` | Vision review of changed regions. Never deducts. |
-| `report.mjs` | `[--run ID] [--format md\|json\|all] [--out PATH]` | Close the run; write `report.md`, `report.json`, the Karat score and the Coverage table. |
+| `eye.mjs` | `[--run ID] [--regions N] [--consensus] [--provider pi\|claude] [--dry-run]` | Vision review of changed regions. Never deducts. |
+| `report.mjs` | `[--run ID] [--format md\|json\|all] [--out PATH] [--dry-run]` | Close the run; write `report.md`, `report.json`, the Karat score and the Coverage table. |
 
-Every script also accepts `--help` (usage with examples) and `--dry-run`. Each ends with a machine-readable summary line: `check: <runId> karat=<k> errors=<n> warns=<n> parked=<n>`, `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>`, `eye: <runId> regions=<n> findings=<n> inconclusive=<n>[ deltas=<d>]`, `report: <runId> karat=<k> errors=<n> warns=<n> parked=<n>`. `a11y.mjs` is a stage run by `check.mjs`, not user-facing.
+Every script also accepts `--help` (usage with examples) and `--dry-run`. Each ends with a machine-readable summary line: `check: <runId> karat=<k> errors=<n> warns=<n> parked=<n>`, `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>`, `eye: <runId> regions=<reviewed> findings=<n> unreviewed=<n> inconclusive=<n>[ confirmed=<n>][ deltas=<d>]`, `report: <runId> karat=<k> errors=<n> warns=<n> parked=<n>`. `a11y.mjs` is a stage run by `check.mjs`, not user-facing.
 
 Run as `node gold/scripts/<name>.mjs …`. **Levels.** `quick` = slop, openapi, trace, guard. `standard` (default) = quick + a11y, tests. `full` = standard + bombadil (+ phase when enabled).
 
@@ -266,7 +268,7 @@ Set `GOLDBERRY_AGENT_BROWSER` or `settings.browser.binary` in `gold/manifest.jso
 ```sh
 cd examples/northwind
 git init -b main && git add -A && git commit -m "Northwind Console example"
-BASE=$(git rev-parse HEAD)
+BASE=$(git rev-parse HEAD)                   # a project whose main branch has another name passes --base <branch>
 node gold/scripts/frame.mjs --base $BASE     # VERDICT: PASS karat=24
 git apply regression.patch
 node gold/scripts/frame.mjs --base $BASE     # VERDICT: FIX karat=14, five seeded regressions
@@ -276,7 +278,7 @@ node gold/scripts/frame.mjs --reset          # VERDICT: PASS karat=24
 
 `regression.patch` touches only `public/**` and `api/**` and seeds five regressions; the frame reports them as `slop.vague-error`, `slop.placeholder-name`, `a11y.axe.button-name`, `diff.aria.name-loss`, `diff.page.frozen-changed`, `diff.api.field-removed`, `diff.page.horizontal-overflow` (plus warns such as `diff.page.dimension-change`). `frame.mjs --base $BASE --experiments nav` runs a11y and diff per variant of the `nav` experiment; `--eye` needs a vision provider. Details: `examples/northwind/README.md`.
 
-**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 5 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24`, `git apply regression.patch` then `VERDICT: FIX karat=14`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
+**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 6 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24`, `git apply regression.patch` then `VERDICT: FIX karat=14`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
 
 ## Pairs with
 
@@ -302,14 +304,17 @@ goldberry is the standard and the judge; these external tools are optional compl
 
 ## Install matrix
 
-Each harness reads skills from its own directory; the `skills` CLI writes all of them. Paths are kept in one table so corrections are one edit: [docs/install.md](docs/install.md).
+Each harness reads skills from its own directory: without `-a` the `skills` CLI writes `.agents/skills/` and a Claude Code symlink, with `-a <agent>` only that harness's directory. The paths below are what `skills` CLI 1.11.0 wrote in an empty directory; the full table is in [docs/install.md](docs/install.md).
 
 | Harness | Install |
 |---|---|
-| Any, all at once | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y`: canonical copy in `.agents/skills/`, a symlink per agent |
+| Any, all at once | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y`: real copies in `.agents/skills/<name>/`, plus a symlink `.claude/skills/<name>` for Claude Code; no other directory is written |
 | Claude Code | `claude plugin marketplace add anubhavg-icpl/goldberry` then `claude plugin install goldberry@goldberry`; or `.claude/skills/` |
 | Cursor | clone into `~/.cursor/plugins/local/goldberry` ([docs/cursor.md](docs/cursor.md)); or `.cursor/skills/` |
-| Codex CLI, Pi, Gemini CLI, GitHub Copilot, OpenCode, Cline, Windsurf, Amp, Kiro | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -a <agent> -y`, or copy into the harness's skill dir |
+| Codex CLI, Pi, Cursor, Gemini CLI, GitHub Copilot, OpenCode, Cline, Amp | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -a <agent> -y`: real copies in `.agents/skills/<name>/`, or copy into the harness's skill dir |
+| Claude Code (skills, no plugin) | the same command with `-a claude-code`: real copies in `.claude/skills/<name>/` |
+| Windsurf | the same command with `-a windsurf`: real copies in `.windsurf/skills/<name>/` |
+| Kiro | the same command with `-a kiro-cli`: real copies in `.kiro/skills/<name>/` |
 
 ## Security
 

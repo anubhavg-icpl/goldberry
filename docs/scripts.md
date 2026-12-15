@@ -55,7 +55,7 @@ stage <name>: <exit> (<summary>)
 VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir>
 ```
 
-`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`. The exit code is the frame's: 0 PASS, 1 FIX, 2 ENV-ERROR, 3 PARKED. A stage that exits 1 without writing its artifact is an environment error (exit 2). See [loop.md](loop.md).
+`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`. `eye.mjs --dry-run` and `report.mjs --dry-run` validate one run and print their plan with exit 0. The exit code is the frame's: 0 PASS, 1 FIX, 2 ENV-ERROR, 3 PARKED. A stage that exits 1 without writing its artifact is an environment error (exit 2). See [loop.md](loop.md).
 
 ### `check.mjs`
 
@@ -80,7 +80,7 @@ Every script accepts `--help` (usage with examples) and `--dry-run`; an unknown 
 |---|---|
 | `check.mjs` | `check: <runId> karat=<k> errors=<n> warns=<n> parked=<n>` |
 | `diff.mjs` | `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>` |
-| `eye.mjs` | `eye: <runId> regions=<n> findings=<n> inconclusive=<n>[ deltas=<d>]` |
+| `eye.mjs` | `eye: <runId> regions=<reviewed> findings=<n> unreviewed=<n> inconclusive=<n>[ confirmed=<n>][ deltas=<d>]` |
 | `report.mjs` | `report: <runId> karat=<k> errors=<n> warns=<n> parked=<n>` |
 
 `a11y.mjs` is a stage run by `check.mjs`, not user-facing; its summary line is `a11y: <runId> pages=<n> violations=<n> errors=<n> warns=<n>`.
@@ -110,13 +110,14 @@ Writes `diff.json` with `pages[]`, `api[]`, `experiments[]` and `perf[]`. Rule i
 ### `eye.mjs`
 
 ```
-node gold/scripts/eye.mjs [--run ID] [--regions N] [--consensus] [--provider pi|claude]
+node gold/scripts/eye.mjs [--run ID] [--regions N] [--consensus] [--provider pi|claude] [--dry-run]
 ```
 
 | Flag | Effect |
 |---|---|
 | `--run ID` | Review the changed regions of that run (default: latest). |
-| `--regions N` | Limit the number of changed regions reviewed per page. |
+| `--regions N` | Review at most N regions of the run, most important first (default `settings.vision.maxRegions`, 20); the rest count as unreviewed. |
+| `--dry-run` | Check the run, its diff.json and the provider and print what would be reviewed; exit 0, or 2 naming what is missing. |
 | `--consensus` | Run a second provider; items both flag are findings, items one flags are review. |
 | `--provider` | `pi` (GLM vision, default) or `claude`. |
 
@@ -125,10 +126,10 @@ Writes `eye.json`. Eye items are review-only and never deduct Karat. See [vision
 ### `report.mjs`
 
 ```
-node gold/scripts/report.mjs [--run ID] [--format md|json|all] [--out PATH]
+node gold/scripts/report.mjs [--run ID] [--format md|json|all] [--out PATH] [--dry-run]
 ```
 
-Closes the run: writes `report.json`, `report.md` (with the Karat score and the Coverage table) and `triage-input.md`. `--out PATH` also writes the report there.
+Closes the run: writes `report.json`, `report.md` (with the Karat score and the Coverage table) and `triage-input.md`. `--out PATH` also writes the report there. The Summary eye row, Needs review and NOT verified state `N of M regions reviewed` from eye.json (`report.json` -> `eye`). `--dry-run` prints what would be written and exits 0 without writing or closing; a missing run or check.json is exit 2.
 
 ## Rule ids
 

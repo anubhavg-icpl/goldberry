@@ -10,6 +10,8 @@ VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir>
 node gold/scripts/frame.mjs [--base REF] [--level quick|standard|full] [--experiments <flags|all>] [--eye] [--skip check,diff,eye,report] [--reset] [--out PATH]
 ```
 
+`--eye` needs a vision provider that a human installs and configures: Pi with a Z.ai key (`npm i -g --ignore-scripts @earendil-works/pi-coding-agent`) or the Claude CLI (`eye.mjs --provider claude`). Without one the frame exits 2 (environment error) and writes no report; goldberry never installs it.
+
 ## State machine
 
 `gold/loop.json`:
@@ -41,7 +43,7 @@ stage <name>: <exit> (<summary>)
 VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir>
 ```
 
-`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`.
+`--dry-run` prints the stage commands and `VERDICT: DRY-RUN karat=na …`. `eye.mjs --dry-run` and `report.mjs --dry-run` validate one run and print their plan with exit 0.
 
 ```mermaid
 stateDiagram-v2

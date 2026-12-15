@@ -45,13 +45,13 @@ Read goldberry's principles first.
    node gold/scripts/eye.mjs
    ```
    - Add `--run <id>` to review an existing run instead of the latest.
-   - Add `--regions N` to limit the number of regions per page (quick loop); the MR review uses all regions.
+   - Add `--regions N` to review at most N regions of the run, most important first (quick loop); the rest count as `unreviewed=` in the summary line and as "not reviewed" in report.md. The MR review uses all regions.
    - When a Claude CLI is installed, add `--consensus --provider claude`: both models review every region; both flag -> "finding", one flags -> "review".
    - `--provider pi|claude` selects the primary provider when not using consensus; the default is `pi` with `--model zai/glm-5.4` (cost option `zai/glm-5.3-flash`), key in `ZAI_API_KEY`, images passed as `@path`.
 
-3. **Read the exit code.** Eye never fails the run on findings. Exit 2 means the provider could not start (CLI missing, no API key, model name wrong) or every region is unreviewed: fix the provider setup and rerun once;    If it persists, report "vision review: not performed — <reason>". The last stderr line is `eye: <n> region(s): <p> pass, <f> fail, <i> inconclusive[ deltas=<d>]`. Eye exits 0 or 2 only: findings never deduct Karat and never change the exit code.
+3. **Read the exit code.** Eye never fails the run on findings. Exit 2 means the provider could not start (CLI missing, no API key, model name wrong) or every region is unreviewed: fix the provider setup and rerun once;    If it persists, report "vision review: not performed — <reason>". The last stdout line is `eye: <runId> regions=<reviewed> findings=<n> unreviewed=<n> inconclusive=<n>[ confirmed=<n>][ deltas=<d>]` and the last stderr line `eye: <n> region(s): <p> pass, <f> fail, <i> inconclusive[ deltas=<d>]`; never call a review with `unreviewed` above 0 complete. Eye exits 0 or 2 only: findings never deduct Karat and never change the exit code.
 
-4. **Read `<run dir>/eye.json`.** Shape: `regions[] { id, page, viewport, theme, status: reviewed|unreviewed, verdict: pass|fail|inconclusive, elementsFile, findings[], error? }` and `findings[] { page, region, element, category, severity, confidence, evidence, expected, domCheck: { status: confirmed|contradicted|unavailable, detail }, flags, triage: finding|review }`.
+4. **Read `<run dir>/eye.json`.** Shape: `regions[] { id, page, viewport, theme, status: reviewed|unreviewed, verdict: pass|fail|inconclusive, elementsFile, findings[], error? }` and `findings[] { page, region, element, category, severity, confidence, evidence, expected, domCheck: { status: confirmed|contradicted|unavailable, detail }, flags, triage: finding|review }`. `summary` is `{ regions, total, reviewed, unreviewed, finding, review, verdicts }`; `models` names the model each provider used (`cli-default` when the CLI does not say).
 
 5. **Order findings:** `domCheck.status: confirmed` first, then `unavailable`, by adjusted `confidence` descending; `contradicted` last (they are dropped). Severity high > medium > low within the same confidence band.
 
@@ -96,7 +96,7 @@ The baseline is the spec: no baseline updates and no harness edits inside a revi
 ## Output
 
 ```
-goldberry eye — run <id> — exit <0|2> — regions: <n> reviewed / <n> unreviewed
+goldberry eye — run <id> — exit <0|2> — regions: <summary.reviewed> of <summary.total> reviewed / <summary.unreviewed> unreviewed — model: <models.primary>
 Confirmed (fixed): <id> <page>/<region> <category> — <selector> — <root cause> — <fix>
 Review (human decides): <id> <page>/<region> <category> <severity> conf <x> — crop: <path> — <one-line note>
 Dropped (contradicted by DOM): <ids>

@@ -47,7 +47,7 @@ If nothing answers at `settings.app.baseUrl`, `check.mjs` starts the candidate a
 `examples/northwind/` is a static four-page console app with `gold/` set up from the templates, a dependency-free `server.js` and a `regression.patch` of five seeded regressions.
 
 ```bash
-cd examples/northwind && git init && git add -A && git commit -m baseline
+cd examples/northwind && git init -b main && git add -A && git commit -m baseline
 node gold/scripts/frame.mjs --base HEAD                                  # PASS, 24K
 git apply regression.patch && node gold/scripts/frame.mjs --base HEAD    # FIX, five findings
 git apply -R regression.patch && node gold/scripts/frame.mjs --reset     # PASS

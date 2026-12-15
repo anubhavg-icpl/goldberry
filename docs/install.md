@@ -2,12 +2,12 @@
 
 goldberry is a **skill pack**: installing it means adding its 10 skills to your harness. There is no npm package and nothing to install in your project for goldberry itself. This page holds the **one table** of skill directories per harness; if a path is wrong, fix it here only.
 
-The `skills` CLI requires Node >= 22.20. It puts the canonical copy in `.agents/skills/<name>/` and a symlink per agent; pin a version with `@<tag|sha>`. Harness directories below are verified against each harness's documentation.
+The `skills` CLI requires Node >= 22.20; pin a version with `@<tag|sha>`. Every directory below was written by `skills` CLI 1.11.0 (`npx -y skills add anubhavg-icpl/goldberry --skill 'goldberry-*' … -y`) in an empty git repository, with and without `-a <agent>`.
 
 ## Quickstart
 
 ```bash
-npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y        # every harness
+npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y        # .agents/skills/ plus a Claude Code symlink
 ```
 
 Then ask your agent: **"run goldberry-discover"**.
@@ -18,37 +18,38 @@ The `goldberry-standard` skill's setup step copies plain Node scripts into `gold
 
 - Node >= 20. No `npm install`: the scripts have no dependencies.
 - [agent-browser](https://github.com/vercel-labs/agent-browser): `npm install -g agent-browser && agent-browser install`. Override the binary with `GOLDBERRY_AGENT_BROWSER` or `settings.browser.binary` in `gold/manifest.json`. Without it, checks that need a page exit 2 with `a11y.runtime.no-driver`.
-- Optional: the Pi CLI (with a GLM vision model) or the Claude CLI, for `eye`.
+- Optional, only for `--eye`: a vision provider that a human installs and configures, Pi with a Z.ai key (`npm i -g --ignore-scripts @earendil-works/pi-coding-agent`) or the Claude CLI (`eye.mjs --provider claude`). Without one the frame exits 2 (environment error) and writes no report; goldberry never installs it.
 - The project's own test runners (Playwright, Vitest or whatever it uses) for `gold/tests/` and `gold/unit/`.
 
 ## Ways to install the skills
 
 | Way | Command | Harnesses |
 |---|---|---|
-| `skills` CLI (vercel-labs) | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y` | all |
-| `skills` CLI, one harness | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -a <agent> -y` | one |
+| `skills` CLI (vercel-labs), all at once | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -y` | writes `.agents/skills/` and a `.claude/skills/` symlink |
+| `skills` CLI, one harness | `npx skills add anubhavg-icpl/goldberry --skill 'goldberry-*' -a <agent> -y` | one, see the table below |
 | Claude Code plugin | `claude plugin marketplace add anubhavg-icpl/goldberry`, then `claude plugin install goldberry@goldberry` | Claude Code |
 | Cursor plugin marketplace | see [cursor.md](cursor.md) | Cursor |
 | Copy | copy `skills/goldberry-*` into the harness's skill directory | any |
 
 ## Skill directories per harness
 
-| Harness | Project skill directory | User skill directory | Agent name for `skills add -a` |
-|---|---|---|---|
-| Claude Code | `.claude/skills/<name>/` | `~/.claude/skills/` | `claude-code` |
-| Codex CLI | `.agents/skills/` | `~/.agents/skills/` | `codex` |
-| Cursor | `.agents/skills/`, `.cursor/skills/` | `~/.agents/skills/`, `~/.cursor/skills/` | `cursor` |
-| Pi | `.pi/skills/`, `.agents/skills/` | `~/.pi/agent/skills/`, `~/.agents/skills/` | `pi` |
-| Gemini CLI | `.gemini/skills/`, `.agents/skills/` | `~/.gemini/skills/`, `~/.agents/skills/` | `gemini-cli` |
-| GitHub Copilot | `.github/skills/`, `.claude/skills/`, `.agents/skills/` | `~/.copilot/skills/`, `~/.agents/skills/` | `github-copilot` |
-| OpenCode | `.opencode/skills/<name>/`, `.agents/skills/` | `~/.config/opencode/skills/`, `~/.agents/skills/` | `opencode` |
-| Cline | `.cline/skills/` (+ `.claude/skills/`) | `~/.cline/skills/` | `cline` |
-| Windsurf (docs under Devin) | `.agents/skills/` (legacy `.windsurf/skills/`) | `~/.agents/skills/` | `windsurf` |
-| Amp | `.agents/skills/` | `~/.config/agents/skills/` | `amp` |
-| Kiro | `.kiro/skills/` (+ `.agents/skills/` on CLI >= 3.7.1) | `~/.kiro/skills/` (+ `~/.agents/skills/`) | `kiro-cli` |
-| Universal (read natively by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Pi, Cline, Windsurf; Claude Code gets a symlink) | `.agents/skills/` | `~/.agents/skills/` | (default target) |
+Project directories only (the global `-g` form was not run). Without `-a` every row is the same: real copies in `.agents/skills/<name>/` and, for Claude Code only, a symlink `.claude/skills/<name>` -> `../../.agents/skills/<name>`; a `skills-lock.json` is written next to them.
 
-To pin a version: `npx skills add anubhavg-icpl/goldberry@<sha> --skill 'goldberry-*' -a <agent> -y`. Other agents: `amp`, `kiro-cli`. `npx skills` discovers `skills/<name>/SKILL.md` up to three levels deep, so this repository's layout installs as is; `npx skills check` can gate a CI.
+| Harness | With `-a <agent>`: where the real copies land | Agent name for `skills add -a` |
+|---|---|---|
+| Claude Code | `.claude/skills/<name>/` | `claude-code` |
+| Codex CLI | `.agents/skills/<name>/` | `codex` |
+| Cursor | `.agents/skills/<name>/` | `cursor` |
+| Pi | `.agents/skills/<name>/` | `pi` |
+| Gemini CLI | `.agents/skills/<name>/` | `gemini-cli` |
+| GitHub Copilot | `.agents/skills/<name>/` | `github-copilot` |
+| OpenCode | `.agents/skills/<name>/` | `opencode` |
+| Cline | `.agents/skills/<name>/` | `cline` |
+| Windsurf | `.windsurf/skills/<name>/` | `windsurf` |
+| Amp | `.agents/skills/<name>/` | `amp` |
+| Kiro | `.kiro/skills/<name>/` | `kiro-cli` |
+
+To pin a version: `npx skills add anubhavg-icpl/goldberry@<sha> --skill 'goldberry-*' -a <agent> -y`. `npx skills` discovers `skills/<name>/SKILL.md` up to three levels deep, so this repository's layout installs as is; `npx skills check` can gate a CI.
 
 ## The 10 skills
 

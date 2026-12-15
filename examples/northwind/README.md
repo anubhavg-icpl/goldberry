@@ -21,7 +21,7 @@ glow, emoji or placeholder names. `?gbxp=nav:B` renders the sidebar variant B (e
 
 - Node >= 22 (the agent-browser launcher needs it; the scripts run on Node >= 20).
 - agent-browser on PATH: `npm install -g agent-browser && agent-browser install`.
-- A git repository: the scripts measure the working tree against `--base <sha>` in a worktree.
+- A git repository: the scripts measure the working tree against `--base <sha>` in a worktree. The commands below use `--base <sha>`; a project whose main branch has another name passes `--base <branch>`.
 
 ## The three commands
 
@@ -116,12 +116,13 @@ VERDICT: FIX karat=14 run=<project>/gold/runs/20261214-202202-a9e2
 
 ## Extending it
 
-- `node gold/scripts/frame.mjs --base $BASE --eye` adds the vision review between diff and report:
+- `node gold/scripts/frame.mjs --base $BASE --eye` adds the vision review between diff and report. `--eye` needs a vision provider that a human installs and configures: Pi with a Z.ai key (`npm i -g --ignore-scripts @earendil-works/pi-coding-agent`) or the Claude CLI (`eye.mjs --provider claude`). Without one the frame exits 2 (environment error) and writes no report; goldberry never installs it.
+  The default setup:
   eye.mjs sends the crops of every changed region to the `pi` provider named in
   `settings.vision` (`zai/glm-5.4`, key in `ZAI_API_KEY`) and writes `eye.json`. Eye items are
-  review-only: they never change the verdict. Without a key, `--eye` ends in `ENV-ERROR`; a fake
+  review-only: they never change the verdict. A fake
   `pi` first on PATH (`{"findings":[]}` on stdout) proves the wiring: `stage eye: 0 (no findings)`
-  and `eye: <runId> regions=<n> findings=0 inconclusive=<n>`.
+  and `eye: <runId> regions=<n> findings=0 unreviewed=<n> inconclusive=<n>`.
 - `node gold/scripts/diff.mjs --base $BASE --experiments nav` captures every page and endpoint a
   second time as variant `nav:B` (`?gbxp=nav:B`) and compares it with the control candidate:
   `diff.json` gets `experiments[0].deltas` (here the sidebar of every page) and `exp.delta`
