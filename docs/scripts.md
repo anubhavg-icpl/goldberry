@@ -63,7 +63,7 @@ VERDICT: <PASS|FIX|PARKED|ENV-ERROR> karat=<k> run=<runDir>
 node gold/scripts/doctor.mjs [--base REF] [--eye] [--dry-run]
 ```
 
-One read-only answer to "is this project worth driving?", to run first whenever a run looks wrong (an ENV-ERROR frame runs it for you). No run dir, no artifact, nothing installed. One line per check on stderr, `<ok|FAIL> <check>: <detail>`, and a `fix: <what a human does>` line after every FAIL: `node` (>= 20), `driver` (settings.browser.binary, else $GOLDBERRY_AGENT_BROWSER, else agent-browser on PATH answers --version), `manifest` (parses, lists a page), `app` (answers at app.baseUrl + app.readyPath, any status, or app.startCommand is set), `ready` (only while the app answers: the page shows app.ready.text or matches app.ready.selector in the forms #id, .class, tag), `auth` (every roles[].storageState exists, younger than settings.auth.maxAgeDays when set), `base` (--base REF resolves to a commit; else main or origin/main exists, master alone fails), `vision` (only with --eye: the primary provider's binary exists). The last line (stdout) is `doctor: <n> check(s), <m> failing`; exit 0 when every check passes, 2 otherwise. `--dry-run` lists the checks and probes nothing.
+One read-only answer to "is this project worth driving?", to run first whenever a run looks wrong (an ENV-ERROR frame runs it for you). No run dir, no artifact, nothing installed. One line per check on stderr, `<ok|FAIL> <check>: <detail>`, and a `fix: <what a human does>` line after every FAIL: `node` (>= 20), `driver` (settings.browser.binary, else $GOLDBERRY_AGENT_BROWSER, else agent-browser on PATH answers --version), `manifest` (parses, lists a page), `app` (with app.startCommand set: the app port is free, since goldberry starts the app itself and never tests a server it did not start, naming the process that holds a busy port; with it null: answers at app.baseUrl + app.readyPath, any status), `ready` (only while the app answers: the page shows app.ready.text or matches app.ready.selector in the forms #id, .class, tag), `auth` (every roles[].storageState exists, younger than settings.auth.maxAgeDays when set), `base` (--base REF resolves to a commit; else main or origin/main exists, master alone fails), `vision` (only with --eye: the primary provider's binary exists). The last line (stdout) is `doctor: <n> check(s), <m> failing`; exit 0 when every check passes, 2 otherwise. `--dry-run` lists the checks and probes nothing.
 
 ### `check.mjs`
 
@@ -80,7 +80,7 @@ node gold/scripts/check.mjs [--base REF] [--level quick|standard|full] [--only s
 | `--fail-on` | Lowest severity that fails the run (default `error`). |
 | `--reset-attempts` | Clear the attempt counters (after a human decides). |
 
-If nothing answers at `settings.app.baseUrl`, `check.mjs` starts the candidate app with `settings.app.startCommand` on `ports.candidate` and stops it when the check ends: a project does not need a running server.
+With `settings.app.startCommand` set, `check.mjs` always starts the candidate app with it on `ports.candidate` and stops it when the check ends: a project does not need a running server, and a port another process already holds is an environment error (exit 2) naming the port and, when the platform's tools say so, the process holding it. goldberry never tests a server it did not start. With `app.startCommand` null, the server answering at `settings.app.baseUrl` is tested as it runs.
 
 Every script accepts `--help` (usage with examples) and `--dry-run`; an unknown option fails with the correct invocation. Summary lines:
 
@@ -115,6 +115,10 @@ node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--page
 
 Writes `diff.json` with `pages[]`, `api[]`, `experiments[]` and `perf[]`. Rule ids: see the [complete list](#rule-ids). `--noise-mask` captures the baseline twice and ignores regions that differ between the two captures.
 
+**Performance** (control pass only, never deducts Karat). After a page settles, one eval reads TTFB, FCP, LCP and CLS from the Performance API. Both builds are measured alike: each app is started right before its capture, each capture uses a fresh browser per role, the pages come in the same order and neither side gets a warm-up load. `perf.<metric>-budget` (warn) fires over `settings.perf`. `perf.<metric>-regressed` (warn) needs two things: candidate > baseline x `regressionRatio`, and an absolute delta of more than 100 ms for LCP, FCP and TTFB (0.05 for CLS), because two loads of one build on a quiet machine differ by tens of milliseconds. `perf.cls-interactive-moved` (warn) is a layout shift that moved a control by at least 8 px or with a value of at least 0.01.
+
+**Worst-case check** (`settings.diff.worstCase`, default `false`). On, every candidate page of the light theme is, right after its normal capture and in the same browser page, given long content: every short text node becomes its own words repeated (`Invoices` -> `Invoices Invoices Invoices`), every `table tbody` and `ul`/`ol` with 1 to 11 rows gets clones of its last row until 12. The injected page is measured (`pages[].worst = { injectedTexts, clonedRows, overflowPx, widest, clipped }`), photographed as `<viewport>-<theme>[-state][.role].worst.png` and judged by two warnings that never deduct Karat: `diff.page.worst-overflow` (the page scrolls sideways; names the element that makes it scroll: the one whose box or text reaches furthest past the viewport among those no ancestor clips or scrolls on the x axis) and `diff.page.worst-clipped` (up to 10 elements whose box cuts their text off and unreachable: `overflow: hidden` or `clip` on that axis, with the selector and the first 40 characters of the text; scroll regions (`overflow: auto` or `scroll`) are not flagged). The text is synthetic: it shows where a layout breaks under long labels and a dozen rows, it does not replace real data. With the setting off nothing extra is captured and the artifacts are the same as before.
+
 ### `eye.mjs`
 
 ```
@@ -141,7 +145,7 @@ Closes the run: writes `report.json`, `report.md` (with the Karat score and the 
 
 ## Rule ids
 
-On exit 2 run `node gold/scripts/doctor.mjs`: exit 0 is ok, exit 2 names the failing item and its fix. The standard skill runs it, then one `frame.mjs --level quick --base <ref>`, to prove the scaffold; the loop runs it first in `env-error`.
+On exit 2 run `node gold/scripts/doctor.mjs`: exit 0 is ok, exit 2 names the failing item and its fix (a busy app port is named with the process that holds it: stop it, or set `app.startCommand` to null to test a server you start yourself). The standard skill runs it, then one `frame.mjs --level quick --base <ref>`, to prove the scaffold; the loop runs it first in `env-error`.
 
 The scripts' `--help` is the source of truth; the human-readable version is [check-rules.md](../skills/goldberry-check/references/check-rules.md).
 
@@ -156,14 +160,14 @@ The scripts' `--help` is the source of truth; the human-readable version is [che
 | `tests.` | `playwright-failed`, `unit-failed`, `config-missing` |
 | `bombadil.` | `violations`, `failed`, `not-installed`, `unsupported-platform` |
 | `phase.` | `<signal>`, `not-installed`, `failed` |
-| `diff.page.` | `frozen-changed`, `regressed`, `visual-changed`, `pixel-changed`, `pixel-diff`, `changed`, `broken`, `horizontal-overflow`, `clipped-content`, `dimension-change` |
+| `diff.page.` | `frozen-changed`, `regressed`, `visual-changed`, `pixel-changed`, `pixel-diff`, `changed`, `broken`, `horizontal-overflow`, `clipped-content`, `dimension-change`, `worst-overflow`, `worst-clipped` |
 | `diff.aria.` | `name-loss`, `structure-changed` |
 | `diff.api.` | `field-removed`, `field-added`, `type-changed`, `value-changed`, `error-introduced`, `status-5xx`, `status-changed`, `unreachable`, `write-skipped` |
 | `diff.` | `no-baseline`, `devex-config-touched` |
 | `diff.` | `devex-config-touched` |
 | `exp.` | `parity-failed`, `control-failed`, `variant-unreachable`, `delta` (review) |
 | `perf.` | `<metric>-budget`, `<metric>-regressed`, `cls-interactive-moved` (warn-only) |
-`diff.page.horizontal-overflow` (the document scrolls sideways) and `diff.page.clipped-content` (an element runs past the viewport edge while the document does not scroll, because an ancestor hides its overflow-x) name the element that forces the width: its selector, its text and how far its rect runs past the edge. Both are errors when new and warnings when the baseline had them.
+`diff.page.horizontal-overflow` (the document scrolls sideways) and `diff.page.clipped-content` (an element runs past the viewport edge while the document does not scroll, because an ancestor hides its overflow-x) name the element that forces the width: its selector, its text and how far its rect runs past the edge. Both are errors when new and warnings when the baseline had them. `diff.page.worst-overflow` and `diff.page.worst-clipped` (warn, only with `settings.diff.worstCase`) judge the candidate page with injected long text and 12-row lists: the document scrolls sideways, or an element cuts its text off and unreachable (`overflow: hidden` or `clip`); scroll regions are not flagged.
 
 Known accessibility issues are fingerprints in `gold/baselines/a11y-known.json`: a matching fingerprint is reported as known, a new one as a finding.
 
@@ -190,7 +194,7 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 
 | Key | Meaning |
 |---|---|
-| `app.baseUrl`, `app.startCommand`, `app.installCommand`, `app.readyPath`, `app.readyTimeoutMs` | How to start and reach the app. |
+| `app.baseUrl`, `app.startCommand`, `app.installCommand`, `app.readyPath`, `app.readyTimeoutMs` | How to start and reach the app. With `app.startCommand` set goldberry always starts the app itself (`{port}` becomes `ports.candidate`, or the port `app.baseUrl` names) and refuses a port another process holds; `null` means the server you start yourself at `app.baseUrl` is tested. |
 | `app.ready.text`, `app.ready.selector` | Optional: after app.readyPath answers, the served HTML must contain the text and match the selector (#id, .class or tag) within app.readyTimeoutMs, else the diff stops with an environment error naming what never showed. Without them an HTTP answer is enough. |
 | `capture.breakpoints` | Widths whose both sides diff also captures: each width b adds viewports b-1 and b (bp-<width>), as tall as the configured viewport nearest in width. Default []. |
 | `baseline.ref`, `baseline.worktreeDir` | The git ref the baseline is built from and where its worktree lives. |
@@ -200,8 +204,9 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 | `safeHosts` | The only hosts non-GET requests may be sent to. |
 | `protected` | The gold files `guard` protects. |
 | `attempts.max` | Failed fix attempts per finding before parking (default 2). Loop `maxFrames` = `attempts.max + 1`. |
+| `diff.worstCase` | `false` by default. `true`: `diff` also judges every candidate page with injected long text and 12-row lists (`diff.page.worst-overflow`, `diff.page.worst-clipped`, `*.worst.png`). Must be `true` or `false`. |
 | `tests.playwrightCommand`, `tests.unitCommand` | The project's own runners for `gold/tests/` and `gold/unit/`; `null` disables one; a unit failure is `tests.unit-failed`. |
-| `perf` | Budgets: `lcp: 2500`, `cls: 0.1`, `ttfb: 800`, `fcp: 1800`, `regressionRatio: 1.25`. |
+| `perf` | Budgets: `lcp: 2500`, `cls: 0.1`, `ttfb: 800`, `fcp: 1800`, `regressionRatio: 1.25`. A regression also needs more than 100 ms (0.05 for CLS), see the `diff.mjs` section. |
 | `vision.primary.*`, `vision.second`, `vision.consensus` | The `eye` providers. A gold-file change: propose it, a human applies it. |
 | `slop.include`, `slop.exclude`, `slop.tokensFile`, `slop.allowEmoji` | What the slop gate scans and allows. |
 | `openapi.candidate`, `openapi.baseline` | The OpenAPI documents compared. |

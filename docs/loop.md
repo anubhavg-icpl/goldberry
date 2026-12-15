@@ -145,7 +145,7 @@ The nightly job never fixes. For every non-PASS run it files one issue with the 
 
 Start: `state: idle`, `frameCount: 0`, `maxFrames: 3`.
 
-**Before the first frame.** No server needs to be running: if nothing answers at `settings.app.baseUrl`, `check.mjs` starts the candidate with `app.startCommand` on `ports.candidate` and stops it when the check ends.
+**Before the first frame.** No server needs to be running: with `app.startCommand` set, `check.mjs` always starts the candidate itself with `app.startCommand` on `ports.candidate` and stops it when the check ends; a port another process already holds is an environment error (exit 2) naming that process, never a server goldberry tests. With `app.startCommand` null, the server you started at `settings.app.baseUrl` is the one tested.
 
 **Frame 1.** `node gold/scripts/frame.mjs --base origin/main`. Exit 1: `slop.gradient-hero` (dashboard), `diff.page.horizontal-overflow` (settings at 390px). Karat 22. State `fix`, `frameCount` 1. The fixer fixes both.
 

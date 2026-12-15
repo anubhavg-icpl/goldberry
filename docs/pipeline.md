@@ -22,13 +22,13 @@ flowchart LR
 | 1. Discover | `goldberry-discover` | `node gold/scripts/check.mjs --only trace` to validate the manifest | Agent writes `gold/manifest.json`; every page and endpoint cites a `file:line`. |
 | 2. Standard | `goldberry-standard` | `node gold/scripts/doctor.mjs`, then one `node gold/scripts/frame.mjs --level quick --base <ref>` to prove the scaffold (its setup step copies `gold/` and `gold/scripts/` in) | **Human.** The agent proposes `STANDARD.md` and `ACCEPTANCE.md`, drains needs-decision in numbered rounds (decision protocol), and a human approves them once (P2). Ambiguous rules are marked needs-decision and block step 3 (P5). |
 | 3. Generate | `goldberry-generate` | `node gold/scripts/check.mjs --only trace` | Scripts. Examples become tests under `gold/tests/`; an example without a test is `trace.acceptance-unautomated`. |
-| 4. Check | `goldberry-check` | `node gold/scripts/check.mjs` | Scripts. Exit 0/1/2/3. Starts the app itself if nothing answers at `settings.app.baseUrl`. |
+| 4. Check | `goldberry-check` | `node gold/scripts/check.mjs` | Scripts. Exit 0/1/2/3. With `app.startCommand` set, always starts the app itself (a busy port is exit 2); with it null, tests the app answering at `settings.app.baseUrl`. |
 | 5. Diff | `goldberry-diff` | `node gold/scripts/diff.mjs` | Scripts. Baseline vs candidate, pages and API. |
 | 6. Eye | `goldberry-eye` | `node gold/scripts/eye.mjs` | Review only. Never deducts. |
 | 7. Report | part of every skill | `node gold/scripts/report.mjs` | Scripts. Karat score and Coverage table. |
 | 8. Triage | `goldberry-triage` | none | Agent writes **one** MR comment from `triage-input.md`. |
 
-If nothing answers at `settings.app.baseUrl`, `check.mjs` starts the candidate app itself (`app.startCommand` on `ports.candidate`) and stops it afterwards, so no server has to be running for the frame.
+With `app.startCommand` set, `check.mjs` always starts the candidate app itself (`app.startCommand` on `ports.candidate`) and stops it afterwards, so no server has to be running for the frame; a server already on that port is an environment error (exit 2) that names the process, not a server goldberry tests. With `app.startCommand` null, the server answering at `settings.app.baseUrl` is tested as it runs.
 
 `goldberry-heal` is used whenever a finding needs a fix, `goldberry-slop` when the slop gate fires, and `goldberry-loop` to run steps 4 to 7 as one frame: `node gold/scripts/frame.mjs` ([loop.md](loop.md)).
 

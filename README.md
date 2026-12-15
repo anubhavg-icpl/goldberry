@@ -130,7 +130,7 @@ All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/
 | Script | Flags | Does |
 |---|---|---|
 | `frame.mjs` | `[--base REF] [--level quick\|standard\|full] [--experiments <flags\|all>] [--eye] [--skip check,diff,eye,report] [--reset] [--out PATH]` | The full frame in one run dir, ending with the `VERDICT:` line; an ENV-ERROR verdict also prints the `doctor.mjs` lines (same `--base` and `--eye`) after the stage lines. |
-| `doctor.mjs` | `[--base REF] [--eye] [--dry-run]` | One read-only "is this project worth driving" check (node, driver, manifest, app, app.ready, auth, base ref, vision with --eye): `<ok|FAIL> <check>: <detail>` per check, a `fix:` line per FAIL; never writes. |
+| `doctor.mjs` | `[--base REF] [--eye] [--dry-run]` | One read-only "is this project worth driving" check (node, driver, manifest, the app: a free port when `app.startCommand` is set, an answer when it is null, app.ready, auth, base ref, vision with --eye): `<ok|FAIL> <check>: <detail>` per check, a `fix:` line per FAIL; never writes. |
 | `check.mjs` | `[--base REF] [--level …] [--only slop,openapi,trace,guard,fixer,a11y,tests,phase,bombadil] [--experiments …] [--fail-on error\|warn] [--reset-attempts] [--dry-run]` | Static, accessibility and test checks. |
 | `diff.mjs` | `[--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--experiments …]` | Baseline-vs-candidate visual and API diff, performance budgets. |
 | `eye.mjs` | `[--run ID] [--regions N] [--consensus] [--provider pi\|claude] [--dry-run]` | Vision review of changed regions. Never deducts. |
@@ -201,7 +201,7 @@ Declare experiments in `gold/manifest.json`:
 "perf": { "lcp": 2500, "cls": 0.1, "ttfb": 800, "fcp": 1800, "regressionRatio": 1.25 }
 ```
 
-`diff.mjs` measures each page per run and emits `perf.<metric>-budget` (over the budget), `perf.<metric>-regressed` (worse than baseline by more than `regressionRatio`) and `perf.cls-interactive-moved` (a layout shift that moved a button, link, form control or anything with role=button or tabindex by at least 8 px, or with a shift value of at least 0.01; every shift is recorded with its sources in `perf.json`). All are warn-only and appear in `diff.json` under `perf[]`.
+`diff.mjs` measures each page per run and emits `perf.<metric>-budget` (over the budget), `perf.<metric>-regressed` (worse than baseline by more than `regressionRatio` AND by more than 100 ms, 0.05 for CLS; both sides are measured under equal conditions: each app started right before its capture, a fresh browser per role, no warm-up on either side) and `perf.cls-interactive-moved` (a layout shift that moved a button, link, form control or anything with role=button or tabindex by at least 8 px, or with a shift value of at least 0.01; every shift is recorded with its sources in `perf.json`). All are warn-only and appear in `diff.json` under `perf[]`.
 
 ## What lives in `gold/`
 
@@ -231,7 +231,7 @@ Per run in `gold/runs/<id>/`: `check.json`, `a11y-result.json`, `diff.json`, `ey
 |---|---|---|
 | 0 | Pass | Move on; the loop state becomes `done`. |
 | 1 | Deterministic findings failed (veto) | Fix, then run again. Counts as a frame. |
-| 2 | Usage, manifest or environment error | Not an attempt. Fix the environment: read the doctor lines the frame printed, or run `node gold/scripts/doctor.mjs`. |
+| 2 | Usage, manifest or environment error | Not an attempt. Fix the environment: read the doctor lines the frame printed, or run `node gold/scripts/doctor.mjs`; an app port another process holds is named with that process (stop it, or set `app.startCommand` to null to test a server you start yourself). |
 | 3 | Parked: attempt cap reached | Stop and ask a human. Only `frame.mjs --reset` reopens the loop. |
 
 ## What makes it different
@@ -240,7 +240,7 @@ Per run in `gold/runs/<id>/`: `check.json`, `a11y-result.json`, `diff.json`, `ey
 - **Vision review with a cross-check.** `eye` crops changed regions, reviews them with GLM vision through Pi, optionally adds a Claude consensus pass, and cross-checks every claim against the DOM. It can only flag.
 - **An AI-slop gate with rule ids.** Each sloppy pattern has an id, a positive and a negative test, and a fixed deduction. [Integrations](skills/goldberry-slop/references/integrations.md): Impeccable, unslop and ui-ux-pro-max.
 - **A conduct check on the fixer.** `check` scans the added lines of a diff for symptom fixes (`fix.symptom-pattern`), narrative comments (`fix.narrative-comment`) and deep nesting (`fix.deep-nesting`): a cast, a skipped test or an empty catch cannot close a finding.
-- **One command before anything runs.** `doctor.mjs` answers "is this instance worth driving?" (Node, browser driver, manifest, an app that is reachable and shows its `app.ready` text or selector, auth age, baseline) and exits 2 naming the first failing item and its fix.
+- **One command before anything runs.** `doctor.mjs` answers "is this instance worth driving?" (Node, browser driver, manifest, an app goldberry can start on a free port or reach when you start it yourself, showing its `app.ready` text or selector, auth age, baseline) and exits 2 naming the first failing item and its fix.
 - **Property-based UI tests.** [Bombadil](https://antithesishq.github.io/bombadil/) generates interactions instead of fixed scripts, so edge cases are found instead of imagined.
 - **Agent-native browser.** One tool, [agent-browser](https://github.com/vercel-labs/agent-browser), for the agent's exploration and the scripts' checks; no browser framework of our own.
 - **A skill pack, zero dependencies.** Plain Markdown skills and plain Node scripts. Nothing to install in the project, nothing to keep up to date.
@@ -282,7 +282,7 @@ node gold/scripts/frame.mjs --reset          # VERDICT: PASS karat=24
 
 `regression.patch` touches only `public/**` and `api/**` and seeds five regressions; the frame reports them as `slop.vague-error`, `slop.placeholder-name`, `a11y.axe.button-name`, `diff.aria.name-loss`, `diff.page.frozen-changed`, `diff.api.field-removed`, `diff.page.horizontal-overflow` (plus warns such as `diff.page.dimension-change`). `frame.mjs --base $BASE --experiments nav` runs a11y and diff per variant of the `nav` experiment; `--eye` needs a vision provider. Details: `examples/northwind/README.md`.
 
-**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 7 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24` (0 errors, 2 or 3 warns: `perf.cls-interactive-moved` (the count varies with load timing)), `git apply regression.patch` then `VERDICT: FIX karat=14` with `Deducted 10 of 24 (new slop errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)`; `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
+**Verified** (agent-browser 0.45.0): `node skills/goldberry-loop/scripts/selftest.mjs` prints `selftest: 7 file(s) passed`; in the example a clean tree gives `VERDICT: PASS karat=24` (0 errors, 0 warns), `git apply regression.patch` then `VERDICT: FIX karat=14` with `Deducted 10 of 24 (new slop errors 2, a11y serious/critical 5, frozen-page pixel change / broken page 3)` (16 errors: `slop.placeholder-name` 1, `slop.vague-error` 1, `a11y.axe.button-name` 5, `diff.page.frozen-changed` 3, `diff.page.horizontal-overflow` 4, `diff.aria.name-loss` 1, `diff.api.field-removed` 1; 8 warns: `diff.page.dimension-change` 4, `diff.page.worst-overflow` 4; 14 infos: `diff.page.changed` 5, `diff.aria.structure-changed` 9); `--eye` with a provider writes `eye.json`; `diff.mjs --experiments nav` reports 15 variant deltas; reverting the patch gives PASS again.
 
 ## Pairs with
 
