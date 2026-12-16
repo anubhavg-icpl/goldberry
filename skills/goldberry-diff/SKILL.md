@@ -42,9 +42,11 @@ Read goldberry's principles first.
    ```
    node gold/scripts/diff.mjs --base <base-ref>
    ```
-   Flags: `--base --run-id --only pages,api --pages a,b --baseline DIR --save-baseline --experiments <flags|all> --noise-mask --reset-attempts --dry-run --help`.
+   Flags: `--base --run-id --only pages,api --pages a,b --baseline DIR --save-baseline --url URL --from-run ID --experiments <flags|all> --noise-mask --load-timeout-ms MS --reset-attempts --dry-run --help`.
    - The first time on a big repo the baseline build takes minutes: a git worktree under `gold/worktrees/` (gitignored), `app.installCommand`, then baseline on `ports.baseline` and candidate on `ports.candidate`.
    - `--baseline DIR` reuses a saved capture; `--save-baseline` stores one under `gold/baselines/` (a human decides when a saved baseline becomes the reference: gold file).
+   - Remote mode (`--url URL`, or `app.startCommand` null): the deployed site is the candidate; no worktree, no build, no start. Pass `--baseline DIR`; the first run records one with `--save-baseline` (every page is `diff.no-baseline`, info). `--from-run ID --save-baseline` saves a finished run's own capture as the baseline without capturing again.
+   - Page `mask` (manifest): selectors or regions of live content (clocks, counters) whose pixels are not compared (`maskRegions`).
    - `--noise-mask` captures the baseline twice; regions that differ between the two captures are noise (`noiseMask`, `noiseRegions`, `baseline/noise/`) and are excluded. Use it when volatile content (carousels, clocks, avatars) produces phantom regions.
    - stdout ends with `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>`; every line before it on stderr explains builds and captures.
 

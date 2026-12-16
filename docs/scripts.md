@@ -100,7 +100,7 @@ Checks: `slop` (rule ids under `slop.*`), `openapi` (breaking changes), `trace` 
 ### `diff.mjs`
 
 ```
-node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--experiments <flags|all>]
+node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--url URL] [--from-run ID] [--experiments <flags|all>] [--noise-mask] [--load-timeout-ms MS]
 ```
 
 | Flag | Effect |
@@ -110,10 +110,12 @@ node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--page
 | `--only` | `pages`, `api` or both. |
 | `--pages a,b` | Only these page ids from `gold/manifest.json`. |
 | `--baseline DIR` | Use a saved baseline directory instead of building one. |
-| `--save-baseline` | Write the candidate screenshots and API responses as the new baseline. |
+| `--save-baseline` | Write the baseline capture (remote mode: this run's candidate capture) to `gold/baselines/<ref>/`. |
+| `--url URL` | Remote mode: capture the site at `URL` as the candidate. Nothing is started, built or checked out. Needs `--baseline DIR`, or `--save-baseline` to record the first baseline. `settings.app.startCommand` null is remote mode at `app.baseUrl`. |
+| `--from-run ID` | With `--save-baseline`: save the candidate capture of the finished run `gold/runs/<ID>/` (`pages/`, `api/`, `capture*.json`) as `gold/baselines/<ref>/`. Captures nothing. |
 | `--experiments` | Diff every variant of the listed flags, or `all`; visual deltas become `exp.delta` review items. |
 
-Writes `diff.json` with `pages[]`, `api[]`, `experiments[]` and `perf[]`. Rule ids: see the [complete list](#rule-ids). `--noise-mask` captures the baseline twice and ignores regions that differ between the two captures.
+Writes `diff.json` with `pages[]`, `api[]`, `experiments[]` and `perf[]`. Rule ids: see the [complete list](#rule-ids). `--noise-mask` captures the baseline twice and ignores regions that differ between the two captures (not in remote mode). A page `mask` in `gold/manifest.json` (CSS selectors or `{ x, y, width, height }` regions) is measured on each capture and its pixels are not compared (`maskRegions` in `diff.json`).
 
 **Performance** (control pass only, never deducts Karat). After a page settles, one eval reads TTFB, FCP, LCP and CLS from the Performance API. Both builds are measured alike: each app is started right before its capture, each capture uses a fresh browser per role, the pages come in the same order and neither side gets a warm-up load. `perf.<metric>-budget` (warn) fires over `settings.perf`. `perf.<metric>-regressed` (warn) needs two things: candidate > baseline x `regressionRatio`, and an absolute delta of more than 100 ms for LCP, FCP and TTFB (0.05 for CLS), because two loads of one build on a quiet machine differ by tens of milliseconds. `perf.cls-interactive-moved` (warn) is a layout shift that moved a control by at least 8 px or with a value of at least 0.01.
 

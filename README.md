@@ -132,7 +132,7 @@ All scripts live in `gold/scripts/` (copied from `skills/goldberry-loop/scripts/
 | `frame.mjs` | `[--base REF] [--level quick\|standard\|full] [--experiments <flags\|all>] [--eye] [--skip check,diff,eye,report] [--reset] [--out PATH]` | The full frame in one run dir, ending with the `VERDICT:` line; an ENV-ERROR verdict also prints the `doctor.mjs` lines (same `--base` and `--eye`) after the stage lines. |
 | `doctor.mjs` | `[--base REF] [--eye] [--dry-run]` | One read-only "is this project worth driving" check (node, driver, manifest, the app: a free port when `app.startCommand` is set, an answer when it is null, app.ready, auth, base ref, vision with --eye): `<ok|FAIL> <check>: <detail>` per check, a `fix:` line per FAIL; never writes. |
 | `check.mjs` | `[--base REF] [--level …] [--only slop,openapi,trace,guard,fixer,a11y,tests,phase,bombadil] [--experiments …] [--fail-on error\|warn] [--reset-attempts] [--dry-run]` | Static, accessibility and test checks. |
-| `diff.mjs` | `[--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--experiments …]` | Baseline-vs-candidate visual and API diff, performance budgets. |
+| `diff.mjs` | `[--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--url URL] [--from-run ID] [--experiments …]` | Baseline-vs-candidate visual and API diff, performance budgets. |
 | `eye.mjs` | `[--run ID] [--regions N] [--consensus] [--provider pi\|claude] [--dry-run]` | Vision review of changed regions. Never deducts. |
 | `report.mjs` | `[--run ID] [--format md\|json\|all] [--out PATH] [--dry-run]` | Close the run; write `report.md`, `report.json`, the Karat score and the Coverage table. |
 
@@ -236,7 +236,7 @@ Per run in `gold/runs/<id>/`: `check.json`, `a11y-result.json`, `diff.json`, `ey
 
 ## What makes it different
 
-- **Baseline-vs-candidate diff.** Screenshots and API responses are compared against the approved baseline, with an optional `--noise-mask` that captures the baseline twice and ignores regions that differ between the two captures.
+- **Baseline-vs-candidate diff.** Screenshots and API responses are compared against the approved baseline, with an optional `--noise-mask` that captures the baseline twice and ignores regions that differ between the two captures, and per-page `mask` selectors or regions for live content. A deployed site is diffed in remote mode (`--url URL --baseline DIR`): nothing is built or started.
 - **Vision review with a cross-check.** `eye` crops changed regions, reviews them with GLM vision through Pi, optionally adds a Claude consensus pass, and cross-checks every claim against the DOM. It can only flag.
 - **An AI-slop gate with rule ids.** Each sloppy pattern has an id, a positive and a negative test, and a fixed deduction. [Integrations](skills/goldberry-slop/references/integrations.md): Impeccable, unslop and ui-ux-pro-max.
 - **A conduct check on the fixer.** `check` scans the added lines of a diff for symptom fixes (`fix.symptom-pattern`), narrative comments (`fix.narrative-comment`) and deep nesting (`fix.deep-nesting`): a cast, a skipped test or an empty catch cannot close a finding.

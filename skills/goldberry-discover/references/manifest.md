@@ -67,6 +67,7 @@ A page with `"roles": ["admin", "viewer"]` is an authenticated page: `a11y` audi
 
 - `frozen: true`: a pixel change fails `diff` (error). Only for pages a human has approved and that are stable. Default `false`: differences are review items.
 - `states`: each is a separate visit; ids look like `dashboard:empty` in reports.
+- `mask`: live regions `diff` does not compare (a clock, a counter, a live chart): CSS selectors (`"#clock"`) or `{ "x": 0, "y": 0, "width": 200, "height": 40 }` regions in page pixels. Selector rectangles are measured on every capture (`maskRegions` in `capture.json`); the pixels inside the regions of the baseline and the candidate are skipped. Mask only what changes by itself, never a region to hide a regression.
 - `"unverifiedRender": true`: the page is cited in source but was not confirmed to render.
 - Do not list pages that mutate data on load or trigger billing, emails or webhooks.
 

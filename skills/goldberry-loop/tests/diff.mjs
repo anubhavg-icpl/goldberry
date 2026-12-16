@@ -12,7 +12,7 @@
  * or GOLDBERRY_AGENT_BROWSER). Exit 0 = every check passed; anything else is a failure.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -1008,6 +1008,74 @@ if (driver.status !== 0) {
     assert.equal(await portOpen(c), false);
     assert.equal(await portOpen(b), false);
     fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  // Regression (UEC run 2026-12-15): a deployed site could not be diffed (diff wanted app.startCommand and a git worktree),
+  // a finished run's own capture could not become the baseline, and live data (a clock, counters) changed every page.
+  await test("integration: remote mode — --url (or no app.startCommand) captures the running site only; --save-baseline records the first baseline, --baseline DIR compares, --from-run saves a finished run; page masks hide live regions", async () => {
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-remote-"));
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-remote-site-"));
+    copyFixture("noise", site);
+    const port = await freePort();
+    const server = spawn(process.execPath, [path.join(site, "server.js"), "--root", site, "--port", String(port)], { stdio: "ignore" });
+    try {
+      await waitUntilReady(`http://127.0.0.1:${port}/`, 10000);
+      const url = `http://127.0.0.1:${port}`;
+      const unused = await freePort();
+      const pages = (mask) => [{ id: "status", path: "/", ...(mask ? { mask } : {}) }];
+      // a start command that would fail: with --url it is never run
+      writeManifest(r, { candidate: unused, baseline: await freePort(), app: { startCommand: "node -e process.exit(7)", installCommand: "false" }, extra: { pages: pages(["#clock"]), endpoints: [], experiments: [] } });
+      const first = runCli(r, ["--url", url, "--base", "remote-1", "--run-id", "r-remote-1", "--save-baseline"]);
+      assert.equal(first.code, 0, first.stderr);
+      const d1 = readJson(path.join(runDir(r, "r-remote-1"), "diff.json"));
+      assert.equal(d1.candidate.url, url);
+      assert.deepEqual(d1.baseline, { remote: true, dir: null, savedTo: path.join(r, "gold", "baselines", "remote-1") });
+      assert.ok(d1.findings.every((f) => f.rule === "diff.no-baseline"), ruleIds(d1).join(", "));
+      assert.equal(fs.existsSync(path.join(r, "gold", "worktrees")), false, "remote mode never creates a worktree");
+      const saved = path.join(r, "gold", "baselines", "remote-1");
+      for (const rel of ["pages", "api", "capture.json", "pages/status/desktop-light.png"]) assert.ok(fs.existsSync(path.join(saved, rel)), rel);
+      assert.equal(fs.existsSync(path.join(saved, "diff.json")), false, "only the capture is saved, not the run's artifacts");
+      assert.ok(readJson(path.join(saved, "capture.json")).pages.every((p) => p.maskRegions.length === 1 && p.maskRegions[0].selector === "#clock"));
+
+      const second = runCli(r, ["--url", url, "--baseline", "gold/baselines/remote-1", "--run-id", "r-remote-2"]);
+      assert.equal(second.code, 0, second.stderr);
+      const d2 = readJson(path.join(runDir(r, "r-remote-2"), "diff.json"));
+      for (const page of d2.pages) {
+        assert.equal(page.status, "unchanged", `${page.viewport}: ${page.status} (the clock is masked)`);
+        assert.ok(page.maskRegions.length >= 1 && page.maskRegions.every((m) => m.width > 0), JSON.stringify(page.maskRegions));
+      }
+      assert.match(second.stdout, /^diff: r-remote-2 pages=2 changed=0 broken=0 errors=0 warns=0 parked=0$/m);
+
+      // without the mask the clock is a change on every page
+      writeManifest(r, { candidate: unused, baseline: await freePort(), app: { startCommand: null, baseUrl: url }, extra: { pages: pages(null), endpoints: [], experiments: [] } });
+      const unmasked = runCli(r, ["--baseline", "gold/baselines/remote-1", "--run-id", "r-remote-3"]);
+      assert.equal(unmasked.code, 0, unmasked.stderr);
+      assert.ok(readJson(path.join(runDir(r, "r-remote-3"), "diff.json")).pages.every((p) => p.status === "changed"), "app.startCommand null: the site at app.baseUrl is the remote candidate");
+      // no baseline and nothing to save: an environment error that says what to pass
+      const none = runCli(r, ["--run-id", "r-remote-4"]);
+      assert.equal(none.code, 2, none.stderr);
+      assert.match(none.stderr, /remote mode .*pass --baseline DIR .* or --save-baseline/);
+      assert.equal(fs.existsSync(path.join(r, "gold", "worktrees")), false);
+
+      // a finished run's capture becomes a baseline without capturing anything
+      const fromRun = runCli(r, ["--from-run", "r-remote-2", "--save-baseline", "--base", "remote-2"]);
+      assert.equal(fromRun.code, 0, fromRun.stderr);
+      assert.match(fromRun.stderr, /baseline saved: .*gold\/baselines\/remote-2/);
+      assert.ok(fs.existsSync(path.join(r, "gold", "baselines", "remote-2", "pages", "status", "mobile-light.png")));
+      assert.deepEqual(readJson(path.join(r, "gold", "baselines", "remote-2", "capture.json")).pages.length, 2);
+      assert.equal(runCli(r, ["--from-run", "r-remote-2"]).code, 2, "--from-run needs --save-baseline");
+      assert.equal(runCli(r, ["--from-run", "nope", "--save-baseline"]).code, 2, "an unknown run is a usage error");
+
+      // a mask entry must be a selector or a { x, y, width, height } region
+      writeManifest(r, { candidate: unused, baseline: unused, app: { startCommand: null, baseUrl: url }, extra: { pages: pages([{ x: 1 }]), endpoints: [], experiments: [] } });
+      const bad = runCli(r, ["--dry-run"]);
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /pages\[0\]\.mask\[0\] must be a CSS selector or \{ x, y, width, height \}/);
+    } finally {
+      server.kill();
+      fs.rmSync(r, { recursive: true, force: true });
+      fs.rmSync(site, { recursive: true, force: true });
+    }
   });
 
   await test("integration: diff.page.clipped-content (error when new, warn when the baseline had it) for a table under overflow-x: hidden, none under overflow-x: auto; perf.cls-interactive-moved when a late banner moves a button", async () => {

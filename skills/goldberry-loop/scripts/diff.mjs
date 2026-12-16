@@ -4,7 +4,17 @@
  *
  *   node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b]
  *     [--baseline DIR] [--save-baseline] [--experiments <flags|all>] [--noise-mask]
- *     [--reset-attempts] [--dry-run]
+ *     [--url URL] [--from-run ID] [--load-timeout-ms MS] [--reset-attempts] [--dry-run]
+ *
+ * Remote mode (--url URL, or settings.app.startCommand null): the site at that URL (else
+ * app.baseUrl) is the candidate; nothing is started, built or checked out. The baseline is a
+ * saved capture (--baseline DIR); without one, --save-baseline records this run's capture as the
+ * first baseline (every page is then diff.no-baseline, info), else it is an environment error.
+ * `--from-run ID --save-baseline` saves the candidate capture of a finished run (pages/, api/,
+ * capture*.json of gold/runs/<ID>/) as gold/baselines/<ref>/ and captures nothing.
+ * Page masks: a manifest page's `mask` (CSS selectors, or { x, y, width, height } regions in
+ * page pixels) is measured at capture (`maskRegions` in capture.json) and its pixels are not
+ * compared (union of the baseline's and the candidate's regions, only while the manifest page lists a mask).
  *
  * Flow: load gold/manifest.json -> open the run dir -> prepare the baseline (a saved
  * capture dir, or a git worktree of the base ref started on ports.baseline) and the
@@ -66,7 +76,7 @@ import { diffEndpoint, statusClass } from "./api-diff.mjs";
 import { PERF_JS, parsePerf, perfRules, perfSettings } from "./perf.mjs";
 import { variantsFor, variantHeaders } from "./experiments.mjs";
 import { DiffEnvError, joinUrl, portOf, withQuery } from "./serve.mjs";
-import { isCaptureDir, prepareBaseline, prepareCandidate, saveBaselineDir } from "./baseline.mjs";
+import { isCaptureDir, prepareBaseline, prepareCandidate, saveBaselineDir, saveRunCapture } from "./baseline.mjs";
 import { cropImage, decodePng, diffImages, intersects } from "./png.mjs";
 
 /** The example shown after every environment error. */
@@ -89,6 +99,8 @@ const SPEC = {
     "save-baseline": { type: "bool", meaning: "copy the baseline capture to gold/baselines/<ref>/ (human approval act)" },
     experiments: { type: "string", meaning: "flag[,flag] or all: also compare every non-control variant of these experiment flags" },
     "noise-mask": { type: "bool", meaning: "capture the baseline twice and exclude the regions that differ between the two captures" },
+    url: { type: "string", meaning: "remote mode: capture the site at this URL as the candidate; never start, build or check out anything (needs --baseline DIR or --save-baseline)" },
+    "from-run": { type: "string", meaning: "with --save-baseline: save the candidate capture of this finished run (gold/runs/<id>/) as the baseline; captures nothing" },
     "load-timeout-ms": { type: "string", meaning: "page-load timeout in ms (default $GOLDBERRY_LOAD_TIMEOUT_MS, else settings.app.loadTimeoutMs, else 60000)" },
     "reset-attempts": { type: "bool", meaning: "clear the attempt counter in gold/state.json first (human decision)" },
     "dry-run": { type: "bool", meaning: "print the commands and the capture plan without touching anything" },
@@ -99,6 +111,9 @@ const SPEC = {
     "--base main --pages home,users",
     "--base main --save-baseline",
     "--baseline gold/baselines/main",
+    "--url https://staging.example.com --baseline gold/baselines/main",
+    "--url https://staging.example.com --base staging --save-baseline",
+    "--from-run r-1234 --save-baseline --base main",
     "--experiments all --base main",
   ],
 };
@@ -120,6 +135,7 @@ export async function main(argv = process.argv.slice(2)) {
       log.flush();
       return EXIT.OK;
     }
+    if (values["from-run"] !== undefined) return saveFromRun(root, manifest, values);
     const { exitCode, result, error } = await runDiff({
       root,
       base: values.base,
@@ -132,6 +148,7 @@ export async function main(argv = process.argv.slice(2)) {
       noiseMask: values["noise-mask"] === true,
       resetAttempts: values["reset-attempts"] === true,
       loadTimeout: values["load-timeout-ms"],
+      url: values.url,
     });
     if (error) {
       log.error(`environment error: ${error.message}\n  Example: ${EXAMPLE}`);
@@ -144,6 +161,33 @@ export async function main(argv = process.argv.slice(2)) {
     throw error;
   }
 }
+
+/** `--from-run ID --save-baseline [--base REF]`: a finished run's candidate capture becomes gold/baselines/<ref>/. */
+function saveFromRun(root, manifest, values) {
+  const id = String(values["from-run"]);
+  if (values["save-baseline"] !== true) return fail("--from-run saves a finished run as the baseline: pass --save-baseline with it (the human approval act)");
+  if (!/^[A-Za-z0-9._-]+$/.test(id)) return fail(`--from-run: "${id}" is not a run id`);
+  const runDir = path.join(root, "gold", "runs", id);
+  if (!fs.existsSync(runDir)) return fail(`--from-run: no run dir gold/runs/${id}`);
+  const base = values.base ?? manifest.settings.baseline.ref;
+  if (!base) return fail("--from-run: no base ref to name the baseline: pass --base REF or set settings.baseline.ref");
+  try {
+    const saved = saveRunCapture(runDir, root, base);
+    log.info(`baseline saved: ${saved} (the candidate capture of run ${id})`);
+    log.flush();
+    process.stdout.write(`diff: baseline ${path.relative(root, saved)} from run ${id}\n`);
+    return EXIT.OK;
+  } catch (error) {
+    if (error instanceof DiffEnvError) {
+      log.error(`environment error: ${error.message}`);
+      return EXIT.USAGE;
+    }
+    throw error;
+  }
+}
+
+/** Remote mode: --url given, or no app.startCommand (the running site is tested, nothing is built). */
+const isRemote = (settings, url) => Boolean(url) || !settings.app.startCommand;
 
 /** Machine-readable last line (stdout): `diff: <runId> pages=<n> changed=<n> broken=<n> errors=<n> warns=<n> parked=<n>`. */
 function resultLine(result) {
@@ -171,7 +215,14 @@ function dryRunReport(root, manifest, values) {
   const port = (command, p) => command.replaceAll("{port}", String(p));
   const load = resolveLoadTimeout(settings, values["load-timeout-ms"]);
   const lines = ["goldberry diff — dry run: nothing is executed, gold/ is not touched", `base: ${baseRef}`, `load timeout: ${load.ms} ms (${load.from})`, "baseline:"];
-  if (values.baseline) {
+  const remote = isRemote(settings, values.url);
+  if (remote && !values.baseline) {
+    lines.push(
+      values["save-baseline"] === true
+        ? `  remote mode: no baseline; this run's capture is saved as gold/baselines/${baseRef} (--save-baseline)`
+        : "  remote mode: no baseline (pass --baseline DIR, or --save-baseline to record the first one): the run would stop with an environment error",
+    );
+  } else if (values.baseline) {
     lines.push(`  reuse the saved capture in ${path.resolve(root, values.baseline)} (no worktree, no app)`);
   } else {
     const worktree = path.resolve(root, settings.baseline.worktreeDir);
@@ -185,7 +236,9 @@ function dryRunReport(root, manifest, values) {
   }
   lines.push(
     "candidate:",
-    settings.app.startCommand
+    values.url
+      ? `  remote mode: the site at ${values.url} (--url); nothing is started`
+      : settings.app.startCommand
       ? `  ${port(settings.app.startCommand, portOf(settings.app.baseUrl, settings.ports.candidate))}` +
         `  (settings.app.startCommand; only when nothing listens on ${settings.app.baseUrl})`
       : `  the app must already be running at ${settings.app.baseUrl} (settings.app.startCommand is not set)`,
@@ -282,11 +335,24 @@ async function diffAll(ctx) {
   if (opts.noiseMask === true && opts.baselineDir) {
     throw new DiffEnvError("--noise-mask needs a running baseline build (--base REF): a saved --baseline capture cannot be captured twice");
   }
-  const baseline = await prepareBaseline({ root: ctx.root, settings, baseRef: result.base, baselineDir: opts.baselineDir });
-  result.baseline = baseline.kind === "dir" ? { dir: baseline.dir } : { url: baseline.url, sha: baseline.sha };
+  const remote = isRemote(settings, opts.url);
+  let baseline;
+  if (remote && !opts.baselineDir) {
+    // remote mode never checks out or builds the base ref: a saved capture, or this run records the first one
+    if (opts.saveBaseline !== true) {
+      throw new DiffEnvError(
+        `remote mode (${opts.url ? "--url" : "settings.app.startCommand is null"}): nothing builds the base ref; pass --baseline DIR (a saved capture, for example gold/baselines/${result.base}) or --save-baseline to record this run's capture as the first baseline`,
+      );
+    }
+    if (opts.noiseMask === true) throw new DiffEnvError("--noise-mask needs a running baseline build: remote mode has none (use page masks in gold/manifest.json)");
+    baseline = { kind: "none", dir: null, url: null, sha: null, async cleanup() {} };
+  } else {
+    baseline = await prepareBaseline({ root: ctx.root, settings, baseRef: result.base, baselineDir: opts.baselineDir });
+  }
+  result.baseline = remote ? { remote: true, dir: baseline.dir } : baseline.kind === "dir" ? { dir: baseline.dir } : { url: baseline.url, sha: baseline.sha };
   let candidate = null;
   try {
-    candidate = await prepareCandidate({ root: ctx.root, settings });
+    candidate = await prepareCandidate({ root: ctx.root, settings, url: opts.url });
     result.candidate = { url: candidate.url };
 
     const control = await runPass({ ctx, baseline, candidate, variant: null, perf: perfSettings(settings) });
@@ -315,6 +381,11 @@ async function diffAll(ctx) {
       const saved = saveBaselineDir(path.join(run.runDir, "baseline"), ctx.root, result.base);
       log.info(`baseline saved: ${saved}`);
       result.baseline.savedTo = saved;
+    } else if (opts.saveBaseline === true && remote) {
+      // remote mode: the candidate capture of this run is the new baseline
+      const saved = saveRunCapture(run.runDir, ctx.root, result.base);
+      log.info(`baseline saved: ${saved}`);
+      result.baseline.savedTo = saved;
     }
   } finally {
     await candidate?.stop();
@@ -340,7 +411,9 @@ async function runPass({ ctx, baseline, candidate, variant, perf }) {
 
   // baseline: the saved capture dir, or the baseline build started with this pass's environment
   let base;
-  if (baseline.kind === "dir") {
+  if (baseline.kind === "none") {
+    base = { pages: [], endpoints: [], none: true };
+  } else if (baseline.kind === "dir") {
     pass.dir.baseline = baseline.dir;
     base = readCapture(baseline.dir, suffix);
   } else {
@@ -563,6 +636,35 @@ const dismissScript = (selector) => `(() => {
   }
 })()`;
 
+/** Page-pixel rectangles of every element a mask selector matches (`{ error }` for a bad selector). */
+const maskScript = (selectors) => `(() => {
+  const out = [];
+  for (const selector of ${JSON.stringify(selectors)}) {
+    let els;
+    try {
+      els = document.querySelectorAll(selector);
+    } catch (error) {
+      return { error: error.message, selector };
+    }
+    els.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push({ selector, x: Math.floor(r.left + scrollX), y: Math.floor(r.top + scrollY), width: Math.ceil(r.width), height: Math.ceil(r.height) });
+    });
+  }
+  return { regions: out };
+})()`;
+
+/** The page's `mask` measured on the loaded page: selector rectangles plus the fixed regions. */
+async function measureMask(ab, page) {
+  const mask = page.mask ?? [];
+  const fixed = mask.filter((m) => typeof m !== "string").map((m) => ({ selector: null, x: m.x, y: m.y, width: m.width, height: m.height }));
+  const selectors = mask.filter((m) => typeof m === "string");
+  if (selectors.length === 0) return fixed;
+  const measured = await ab.eval(maskScript(selectors));
+  if (measured?.error) throw new ConfigError(`page "${page.id}": mask selector "${measured.selector}" is not valid: ${measured.error}`);
+  return [...(measured?.regions ?? []), ...fixed];
+}
+
 async function capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCase = false }) {
   const { settings } = ctx;
   const { page, viewport, theme, role, state } = combo;
@@ -587,6 +689,7 @@ async function capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCa
     overflow: null,
     clipped: null,
     offenders: null,
+    maskRegions: [],
     files: { png: null, annotated: null, aria: null, elements: null, perf: null },
   };
   try {
@@ -612,6 +715,7 @@ async function capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCa
           throw new ConfigError(`page "${page.id}": dismiss selector "${selector}" is not valid: ${dismissed.error}`);
         }
       }
+      record.maskRegions = await measureMask(ab, page);
       const info = await ab.eval(`(${indexElements})()`);
       record.width = info.width;
       record.height = info.height;
@@ -1204,6 +1308,8 @@ function comparePages({ ctx, pass, variant, base, cand }) {
       offenders: c.offenders ?? [],
       regions: [],
       noiseRegions: noise?.[pageKey(c)] ?? [],
+      // manifest page mask (as the manifest says now): the regions measured in both captures (an older baseline has none)
+      maskRegions: ctx.manifest.pages.find((p) => p.id === c.page)?.mask?.length ? [...(c.maskRegions ?? []), ...(b?.maskRegions ?? [])] : [],
       aria: { added: [], removed: [], nameLosses: [] },
     };
     pages.push(page);
@@ -1270,7 +1376,7 @@ function comparePages({ ctx, pass, variant, base, cand }) {
     const pixel = diffImages(readPng(pass.dir.baseline, b.files.png), readPng(pass.dir.candidate, c.files.png), {
       threshold: pixelThreshold,
       minRegionArea,
-      exclude: page.noiseRegions,
+      exclude: [...page.noiseRegions, ...page.maskRegions],
     });
     const dimChange = c.width !== b.width || c.height !== b.height;
     if (dimChange || !pixel.sameDimensions) {
@@ -1499,7 +1605,7 @@ function compareDeltas({ ctx, control, pass, variant }) {
     const mask = noise?.[pageKey(c)] ?? [];
     const controlPng = readPng(ctx.run.runDir, controlPage.files.png);
     const variantPng = readPng(ctx.run.runDir, c.files.png);
-    const pixel = diffImages(controlPng, variantPng, { threshold: pixelThreshold, minRegionArea, exclude: mask });
+    const pixel = diffImages(controlPng, variantPng, { threshold: pixelThreshold, minRegionArea, exclude: [...mask, ...(ctx.manifest.pages.find((p) => p.id === c.page)?.mask?.length ? [...(c.maskRegions ?? []), ...(controlPage.maskRegions ?? [])] : [])] });
     const delta = {
       page: c.page,
       role: c.role,

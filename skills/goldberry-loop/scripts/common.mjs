@@ -480,6 +480,14 @@ export function loadManifest(root) {
     if (item.frozen !== undefined && typeof item.frozen !== "boolean") {
       throw new ConfigError(`manifest ${where}.frozen must be true or false in ${shown}`);
     }
+    // mask: live regions diff ignores (a clock, a counter): CSS selectors or { x, y, width, height } in page pixels
+    if (item.mask !== undefined) {
+      if (!Array.isArray(item.mask)) throw new ConfigError(`manifest ${where}.mask must be an array of CSS selectors or { x, y, width, height } regions in ${shown}`);
+      item.mask.forEach((entry, n) => {
+        const region = isPlainObject(entry) && ["x", "y", "width", "height"].every((k) => Number.isFinite(entry[k]) && entry[k] >= 0) && entry.width > 0 && entry.height > 0;
+        if (!(typeof entry === "string" && entry.trim()) && !region) throw new ConfigError(`manifest ${where}.mask[${n}] must be a CSS selector or { x, y, width, height } (got ${show(entry)}) in ${shown}`);
+      });
+    }
   });
   const endpoints = list("endpoints", (item, where) => {
     need(item, "id", where);
