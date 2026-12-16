@@ -3,7 +3,7 @@
  *   slop.heading-skip, a11y.img-alt, a11y.icon-button-name, a11y.positive-tabindex,
  *   a11y.outline-none, a11y.placeholder-as-label
  */
-import { attrValue, findDecls, hasAttr, inRegexLiteral } from "./util.mjs";
+import { attrValue, findDecls, hasAttr, inRegexLiteral, scopeAt } from "./util.mjs";
 
 export const headingSkip = {
   id: "slop.heading-skip",
@@ -81,6 +81,8 @@ export const positiveTabindex = {
 const FOCUS_STYLE = /\bring\b|\bfocus-visible:|\bfocus:/;
 const TW_OUTLINE_NONE = /\b(?:[\w-]+:)*outline-none\b/g;
 const FOCUS_RULE = /focus/i;
+/** A visible focus style in a class expression: `focus-visible:ring*`, `focus-visible:outline*` (not -none), `focus:ring*`. */
+const FOCUS_IN_SCOPE = /(?<![\w-])(?:[\w-]+:)*(?:focus-visible:(?:ring|outline(?!-none))|focus:ring)/;
 
 export const outlineNone = {
   id: "a11y.outline-none",
@@ -88,14 +90,22 @@ export const outlineNone = {
   fix: "keep a visible focus indicator: a focus-visible ring token, or an outline in a :focus rule",
   scan(ctx) {
     if (ctx.kind !== "css") {
+      let lineStart = 0;
       ctx.eachCodeLine((line, text) => {
+        const at = lineStart;
+        lineStart += text.length + 1;
         if (/\boutline\s*:\s*["'`]?(?:none|0)\b/.test(text) && !/\bbox-?shadow\b|\bring\b/.test(text)) {
           ctx.emit(line, 'inline style outline: none without a focus style');
           return;
         }
-        if (!/\boutline-none\b/.test(text)) return;
+        const hit = /\boutline-none\b/.exec(text);
+        if (!hit) return;
         // `focus:outline-none` alone removes the indicator; a ring or another focus style on the line restores it.
-        if (!FOCUS_STYLE.test(text.replace(TW_OUTLINE_NONE, ""))) ctx.emit(line, "outline-none without a focus style in the same className");
+        if (FOCUS_STYLE.test(text.replace(TW_OUTLINE_NONE, ""))) return;
+        // … and so does a visible focus style anywhere in the same class expression (another cn()/clsx() argument, the next line)
+        const scope = scopeAt(ctx.classScopes(), at + hit.index);
+        if (scope && FOCUS_IN_SCOPE.test(ctx.code.slice(scope[0], scope[1]).replace(TW_OUTLINE_NONE, ""))) return;
+        ctx.emit(line, "outline-none without a focus style in the same className");
       });
     }
     for (const block of ctx.blocks()) {

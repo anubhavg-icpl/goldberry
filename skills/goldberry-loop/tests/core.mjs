@@ -926,6 +926,29 @@ await test("slop.animated-shadow: only a transition that covers box-shadow on an
   for (const [file, text] of clean) assert.deepEqual(lines(file, text), [], `${file} must not flag: ${text}`);
 });
 
+// Regression (UEC run 2026-12-15): `outline-none` in one cn() argument and the focus ring in the next argument, on the
+// next line, was reported as "outline-none without a focus style". The whole class expression is read now.
+await test("a11y.outline-none: a focus-visible:ring*/outline*, focus:ring* anywhere in the same cn()/clsx()/classnames() call or className expression is the focus style", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings).filter((rule) => rule.id === "a11y.outline-none");
+  const lines = (file, text) => lintText(text, file, settings, rules).map((f) => f.line);
+  const clean = [
+    ["a.tsx", '<li\n  className={cn(\n    "rounded-md outline-none transition-colors",\n    active && "bg-muted",\n    "focus-visible:ring-2 focus-visible:ring-ring",\n  )}\n/>\n'],
+    ["a.tsx", '<button\n  className={clsx("outline-none",\n    "focus-visible:outline-2 focus-visible:outline-offset-2")}\n/>\n'],
+    ["a.tsx", '<button className={classnames(\n  "focus:outline-none",\n  "focus:ring-2 focus:ring-ring",\n)} />\n'],
+    ["a.tsx", '<input\n  className={`outline-none ${base}\n    focus-visible:ring-1`}\n/>\n'],
+    ["a.ts", 'createElement("li", {\n  tabIndex: 0,\n  className: cn(\n    "outline-none",\n    uncounted ? "" : "cursor-default focus-visible:ring-2 focus-visible:ring-ring",\n  ),\n});\n'],
+  ];
+  for (const [file, text] of clean) assert.deepEqual(lines(file, text), [], `${file} must not flag: ${text}`);
+  const flagged = [
+    // the ring belongs to another element, or there is none
+    ["a.tsx", '<li\n  className={cn(\n    "outline-none",\n    "px-2",\n  )}\n/>\n', [3]],
+    ["a.tsx", '<div className={cn("outline-none")}>\n  <span className="focus-visible:ring-2" />\n</div>\n', [1]],
+    ["a.ts", 'createElement("li", {\n  className: cn(\n    "outline-none",\n    "rounded",\n  ),\n  title: "focus-visible:ring-2",\n});\n', [3]],
+  ];
+  for (const [file, text, expected] of flagged) assert.deepEqual(lines(file, text), expected, `${file} must flag: ${text}`);
+});
+
 await test("lint: QA samples — benign real code fires no error rule (and none of the noisy warn rules); the pinned positives fire on their line", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);
