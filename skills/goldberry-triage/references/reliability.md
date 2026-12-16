@@ -62,7 +62,7 @@ A re-prompt loop that ends when the agent prints a completion promise ends whene
 |---|---|---|
 | exit 0 | no deterministic finding | run `node gold/scripts/report.mjs`; still list skipped checks and unreviewed regions |
 | exit 1 | deterministic findings failed | fix root causes in app code; order guard, openapi, trace, a11y, slop, tests, bombadil; regressions get a pinned test first |
-| exit 2 | usage/config/environment error (first: `a11y.runtime.no-driver` — install agent-browser) | fix the environment, rerun **once**; otherwise report as not verified |
+| exit 2 | usage/config/environment error (first: `a11y.runtime.no-driver` — install agent-browser; a11y `envErrors`: a page that did not load after 3 attempts, a visit redirected to login, a role without its state file — the other pages were audited and their violations are findings) | fix the environment, rerun **once**; otherwise report as not verified |
 | exit 3 | parked: attempt cap reached | **stop**; hand finding ids + attempts to a human; never `--reset-attempts` on your own |
 | a finding is `parked` | same as exit 3 for that finding | it goes in the "Parked" section of the comment; the verdict is blocked |
 | unreviewed regions (eye) | provider errors | report "not reviewed — <error>"; never as clean; fix the provider and rerun once |

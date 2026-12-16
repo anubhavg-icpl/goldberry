@@ -1987,6 +1987,31 @@ await test("check.mjs: idempotent re-run into the same run dir overwrites check.
   assert.match(standaloneReport.stderr, /already closed the run, redoing/);
 });
 
+await test("check.mjs: a11y env errors (pages not audited) reach check.json apart from the findings; the check is an environment error (exit 2) even with violations", () => {
+  const stub = `import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(process.cwd(), "gold", "runs", process.env.GOLDBERRY_RUN_ID);
+fs.mkdirSync(dir, { recursive: true });
+const envErrors = [{ page: "login", visitor: "anonymous", kind: "navigation", url: "http://x/login", finalUrl: null, attempts: 3, message: "page could not be loaded after 3 attempt(s): net::ERR_ADDRESS_UNREACHABLE", contexts: ["desktop/light/anonymous"] }];
+fs.writeFileSync(path.join(dir, "a11y-result.json"), JSON.stringify({
+  envErrors,
+  checks: [{ id: "a11y", status: "error", reason: "1 visit(s) not audited: 1 page load failure(s) (login as anonymous)", summary: "2 visit(s), 1 violation(s)", envErrors,
+    findings: [{ rule: "a11y.axe.button-name", severity: "error", page: "dashboard", message: "Buttons must have discernible text (critical)", fix: "add aria-label", impact: "critical" }] }],
+  experiments: [],
+}));
+process.exitCode = 2;
+`;
+  const root = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, app: { startCommand: null } } } });
+  write(root, "gold/scripts/a11y.mjs", stub);
+  const r = checkIn(root, ["--only", "a11y"]);
+  assert.equal(r.status, EXIT.USAGE, r.stderr);
+  const a11y = checkJson(root, runIdOf(r)).checks.find((c) => c.id === "a11y");
+  assert.equal(a11y.status, "error");
+  assert.match(a11y.reason, /1 visit\(s\) not audited/);
+  assert.deepEqual(a11y.envErrors.map((e) => `${e.page}|${e.kind}|${e.attempts}`), ["login|navigation|3"]);
+  assert.deepEqual(a11y.findings.map((f) => f.rule), ["a11y.axe.button-name"], "the violation is still a finding");
+});
+
 await test("check.mjs: the a11y stage runs as a child with GOLDBERRY_RUN_ID and its result is merged (findings, experiments, argv)", () => {
   const stub = `import fs from "node:fs";
 import path from "node:path";

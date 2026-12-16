@@ -48,7 +48,7 @@ Every page and endpoint must be cited in `gold/DISCOVERY.md` with a `file:line`.
 ]
 ```
 
-A page with no `roles` is visited signed out. A page with `"roles": ["admin", "viewer"]` is visited once per role. Create each file with a login script under `gold/auth/`, or with `agent-browser state save gold/auth/<role>.json` from a `--cdp`-attached signed-in Chrome. Never commit the files.
+A page with `"roles": ["admin", "viewer"]` is an authenticated page: `a11y` audits it once per role and never signed out. A page with no `roles` is public: `a11y` audits it signed out and as every role whose file exists (`a11y.mjs --roles admin` keeps only the visitors named, `anonymous` included). A listed role whose file is missing is not visited: `a11y` reports it as an env error (`no-auth-state`, exit 2), never as a signed-out audit. A visit that lands on the login page (`settings.app.loginPath`) is reported as "redirected to login", not audited. Create each file with a login script under `gold/auth/`, or with `agent-browser state save gold/auth/<role>.json` from a `--cdp`-attached signed-in Chrome. Never commit the files.
 
 ## Pages
 

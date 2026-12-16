@@ -91,7 +91,7 @@ Every script accepts `--help` (usage with examples) and `--dry-run`; an unknown 
 | `eye.mjs` | `eye: <runId> regions=<reviewed> findings=<n> unreviewed=<n> inconclusive=<n>[ confirmed=<n>][ deltas=<d>]` |
 | `report.mjs` | `report: <runId> karat=<k> errors=<n> warns=<n> parked=<n>` |
 
-`a11y.mjs` is a stage run by `check.mjs`, not user-facing; its summary line is `a11y: <runId> pages=<n> violations=<n> errors=<n> warns=<n>`.
+`a11y.mjs` is a stage run by `check.mjs`, not user-facing; its summary line is `a11y: <runId> pages=<n> violations=<n> errors=<n> warns=<n> unreachable=<n>`. Flags: `--base`, `--experiments`, `--roles <ids>` (visitors to audit as: role ids and `anonymous`), `--load-timeout-ms`, `--dry-run`. A page with `roles` is audited only as those roles; a page without `roles` signed out and as every role with a state file. Env errors are not findings: a page that does not load after 3 attempts (`navigation`), a visit that ends on the login page (`login-redirect`: "redirected to login") and a listed role without its state file (`no-auth-state`) are listed in `envErrors` of `a11y-result.json` and of the a11y entry of `check.json`; the audit goes on with the next visit and the stage exits 2 (exit 1 only when every visit was audited and a violation fails). The stage stops as `a11y.runtime.unreachable` only when its first 3 visits all find the app down and nothing has loaded.
 
 Writes `check.json` with `checks[]`, `findings[]`, `attempts[]` and `experiments[]`.
 

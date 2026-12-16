@@ -371,7 +371,9 @@ async function runA11yStage({ root, settings, run, base, experimentsValue, dryRu
   const summary =
     stageChecks.map((c) => `${c.id}: ${c.summary ?? c.status}`).join("; ") ||
     `${findings.length} finding(s)`;
-  return { id, status, summary: summary + (experiments.length > 0 ? `; ${experiments.length} variant run(s)` : ""), reason, envError, findings, experiments };
+  // pages the stage could not audit (navigation failure, redirect to login, no signed-in state): listed apart from the findings
+  const envErrors = Array.isArray(artifact.envErrors) ? artifact.envErrors : stageChecks.flatMap((c) => (Array.isArray(c.envErrors) ? c.envErrors : []));
+  return { id, status, summary: summary + (experiments.length > 0 ? `; ${experiments.length} variant run(s)` : ""), reason, envError, findings, experiments, ...(envErrors.length > 0 ? { envErrors } : {}) };
 }
 
 // --- phase (optional, vercel-labs/phase scanner) ---------------------------------------------
