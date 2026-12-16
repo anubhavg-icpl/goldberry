@@ -260,7 +260,7 @@ function dryRunReport(root, manifest, values) {
         `  (settings.app.startCommand; only when nothing listens on ${settings.app.baseUrl})`
       : `  the app must already be running at ${settings.app.baseUrl} (settings.app.startCommand is not set)`,
     "capture plan:",
-    `  control: ${selection.pages.length} page(s) x ${viewports.length} viewport(s) x ${themes.length} theme(s) x their visitors` +
+    `  control: ${selection.pages.length} page(s) x ${viewports.length} viewport(s) x ${themes.length} theme(s) x ${roles.length} role(s)` +
       ` = ${captures(selection.pages)} page captures; ${selection.endpoints.length} endpoint(s) x ${roles.length} role(s) = ${calls} calls`,
     "visitors:",
     ...selection.pages.map((page) => {
