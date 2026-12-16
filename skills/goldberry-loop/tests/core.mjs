@@ -36,6 +36,7 @@ import {
   parseArgs,
   readArtifact,
   resolveExperiments,
+  resolveLoadTimeout,
   usage,
   variantEnvFor,
   walkFiles,
@@ -1544,6 +1545,25 @@ await test("trace: Depends edges (missing id, cycle), Assumes without `checked b
   ]);
   assert.equal(messages[0].fix, "forward the question to design lead as written; the answer replaces needs-decision with a test or manual: in a gold-only change");
   assert.equal(messages[1].fix, "a human answers the question, then replaces needs-decision with a test or manual: in a gold-only change");
+});
+
+// Regression (UEC run 2026-12-15): dev pages took up to 28 s; agent-browser's own 25 s action limit failed them and nothing in
+// goldberry could raise it. The page-load timeout is a setting: flag > GOLDBERRY_LOAD_TIMEOUT_MS > app.loadTimeoutMs > 60000.
+await test("settings: app.loadTimeoutMs (default 60000), GOLDBERRY_LOAD_TIMEOUT_MS and the --load-timeout-ms flag, in that order of precedence; invalid values are ConfigError", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, settings: {} });
+  const { settings } = quiet(() => loadManifest(root));
+  assert.equal(settings.app.loadTimeoutMs, 60000);
+  assert.deepEqual(resolveLoadTimeout(settings, undefined, {}), { ms: 60000, from: "default" });
+  json(root, "gold/manifest.json", { version: 1, settings: { app: { loadTimeoutMs: 90000 } } });
+  const custom = quiet(() => loadManifest(root)).settings;
+  assert.deepEqual(resolveLoadTimeout(custom, undefined, {}), { ms: 90000, from: "settings.app.loadTimeoutMs" });
+  assert.deepEqual(resolveLoadTimeout(custom, undefined, { GOLDBERRY_LOAD_TIMEOUT_MS: "45000" }), { ms: 45000, from: "GOLDBERRY_LOAD_TIMEOUT_MS" });
+  assert.deepEqual(resolveLoadTimeout(custom, "120000", { GOLDBERRY_LOAD_TIMEOUT_MS: "45000" }), { ms: 120000, from: "--load-timeout-ms" });
+  assert.throws(() => resolveLoadTimeout(custom, "soon", {}), (e) => e.name === "ConfigError" && /--load-timeout-ms must be a whole number of milliseconds/.test(e.message));
+  assert.throws(() => resolveLoadTimeout(custom, undefined, { GOLDBERRY_LOAD_TIMEOUT_MS: "0" }), (e) => e.name === "ConfigError" && /GOLDBERRY_LOAD_TIMEOUT_MS/.test(e.message));
+  json(root, "gold/manifest.json", { version: 1, settings: { app: { loadTimeoutMs: -5 } } });
+  assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && /app\.loadTimeoutMs must be a positive integer/.test(e.message));
 });
 
 await test("settings: slop.rules takes the string and the object form; activeRules/ruleOverrides apply both; invalid objects are ConfigError", () => {

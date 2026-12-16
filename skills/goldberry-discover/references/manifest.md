@@ -21,6 +21,8 @@ Every page and endpoint must be cited in `gold/DISCOVERY.md` with a `file:line`.
 |---|---|
 | `app` | Product name and framework, copied from discovery. |
 | `app.startCommand` | Shell command that serves the candidate on `{port}` (`ports.candidate`, or the port `app.baseUrl` names). Set: goldberry starts the app itself for every frame and never tests a server it did not start; a port another process holds is an environment error (exit 2) naming the process. `null`: the server you start yourself at `app.baseUrl` is waited for and tested. |
+| `app.loadTimeoutMs` | Page-load timeout of the browser scripts (diff capture, a11y), default `60000`. `$GOLDBERRY_LOAD_TIMEOUT_MS` overrides it and the `--load-timeout-ms` flag of `diff.mjs` and `a11y.mjs` overrides both. goldberry passes it to agent-browser as `AGENT_BROWSER_DEFAULT_TIMEOUT` (agent-browser's own limit is 25 s) and kills a command 10 s after it; the `networkidle` wait stays bounded at 30 s. `eye.mjs` loads no page (it reads the diff screenshots). |
+| `app.loginPath` | Optional path (or `null`) of the sign-in page. A visit whose final URL is this path, while the page asked for is another one, is reported as "redirected to login" by `a11y.mjs` and never audited as that page. `null`: a final path segment `login`, `log-in`, `signin` or `sign-in` counts. |
 | `ports` | `{ dev, staging }` ports or URLs the scripts may target. |
 | `baseline` | Directory of the approved baseline (`gold/baseline/`). |
 | `browser` | `{ "binary": "agent-browser" }`: the only driver. agent-browser >= 0.44.0; its npm launcher needs Node >= 22. |

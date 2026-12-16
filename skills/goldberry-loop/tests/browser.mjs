@@ -160,7 +160,10 @@ function makeProject(baseUrl) {
 const rules = (result) => (result?.checks?.[0]?.findings ?? []).map((f) => f.rule);
 
 let failed = 0;
+/** GOLDBERRY_TEST_FILTER=<substring> runs only the tests whose name contains it (as in diff.mjs). */
+const FILTER = process.env.GOLDBERRY_TEST_FILTER;
 async function test(name, fn) {
+  if (FILTER && !name.includes(FILTER)) return;
   const started = Date.now();
   try {
     await fn();
@@ -364,6 +367,31 @@ try {
     }
   });
 
+  // Regression (UEC run 2026-12-15): agent-browser gives up on a navigation after its own 25 s action limit; goldberry's
+  // load timeout (default 60000 ms) reaches it as AGENT_BROWSER_DEFAULT_TIMEOUT and the per-command kill limit follows it.
+  await test("loadTimeoutMs: passed to agent-browser as AGENT_BROWSER_DEFAULT_TIMEOUT; the command limit is the load timeout plus a margin", async () => {
+    const wrapper = path.join(work, "agent-browser-env");
+    const envFile = path.join(work, "env-seen");
+    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$AGENT_BROWSER_DEFAULT_TIMEOUT" >> "${envFile}"\nexec "\${GOLDBERRY_REAL_BINARY:-agent-browser}" "$@"\n`);
+    fs.chmodSync(wrapper, 0o755);
+    const client = await launch({ session: sessionName(), cwd: work, binary: wrapper, loadTimeoutMs: 45_000, env: { GOLDBERRY_REAL_BINARY: BINARY ?? "agent-browser" } });
+    try {
+      assert.equal((await client.open(`${baseUrl}/next.html`)).status, 200);
+      assert.equal(client.loadTimeoutMs, 45_000);
+      assert.ok(client.timeoutMs >= 55_000, `command limit ${client.timeoutMs}`);
+    } finally {
+      await client.close();
+    }
+    const seen = [...new Set(fs.readFileSync(envFile, "utf8").trim().split("\n"))];
+    assert.deepEqual(seen, ["45000"], "every command (and so the daemon it starts) sees the load timeout");
+    const plain = await launch({ session: sessionName(), cwd: work, binary: BINARY });
+    try {
+      assert.equal(plain.loadTimeoutMs, 60_000, "the default load timeout");
+    } finally {
+      await plain.close();
+    }
+  });
+
   await test("missing binary: BrowserEnvError with the install hint", async () => {
     await assert.rejects(
       launch({ session: sessionName(), cwd: work, binary: "/nonexistent/agent-browser" }),
@@ -400,6 +428,9 @@ try {
       assert.match(run.stderr, new RegExp(`^  home anonymous desktop light ${esc}/$`, "m"));
       assert.match(run.stderr, new RegExp(`^  home anonymous desktop light ${esc}/\\?gbxp=nav:B$`, "m"));
       assert.match(run.stderr, /role "admin" has no storageState file/);
+      assert.match(run.stderr, /^load timeout: 60000 ms \(default\)$/m);
+      const flagged = await runStage(root, "dry", ["--dry-run", "--load-timeout-ms", "90000"], { GOLDBERRY_LOAD_TIMEOUT_MS: "75000" });
+      assert.match(flagged.stderr, /^load timeout: 90000 ms \(--load-timeout-ms\)$/m);
       assert.deepEqual(summaryOf(run.lastLine), { runId: "dry", pages: 0, violations: 0, errors: 0, warns: 0 });
       assert.equal(fs.existsSync(path.join(root, "gold", "runs")), false, "a dry run creates no run dir");
     });

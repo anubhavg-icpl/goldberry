@@ -56,6 +56,7 @@ import {
   openRun,
   parseArgs,
   resolveExperiments,
+  resolveLoadTimeout,
   variantEnvFor,
 } from "./common.mjs";
 import { launch, BrowserEnvError } from "./ab.mjs";
@@ -88,6 +89,7 @@ const SPEC = {
     "save-baseline": { type: "bool", meaning: "copy the baseline capture to gold/baselines/<ref>/ (human approval act)" },
     experiments: { type: "string", meaning: "flag[,flag] or all: also compare every non-control variant of these experiment flags" },
     "noise-mask": { type: "bool", meaning: "capture the baseline twice and exclude the regions that differ between the two captures" },
+    "load-timeout-ms": { type: "string", meaning: "page-load timeout in ms (default $GOLDBERRY_LOAD_TIMEOUT_MS, else settings.app.loadTimeoutMs, else 60000)" },
     "reset-attempts": { type: "bool", meaning: "clear the attempt counter in gold/state.json first (human decision)" },
     "dry-run": { type: "bool", meaning: "print the commands and the capture plan without touching anything" },
   },
@@ -129,6 +131,7 @@ export async function main(argv = process.argv.slice(2)) {
       experiments: values.experiments,
       noiseMask: values["noise-mask"] === true,
       resetAttempts: values["reset-attempts"] === true,
+      loadTimeout: values["load-timeout-ms"],
     });
     if (error) {
       log.error(`environment error: ${error.message}\n  Example: ${EXAMPLE}`);
@@ -166,7 +169,8 @@ function dryRunReport(root, manifest, values) {
     pages.reduce((n, page) => n + viewports.length * themes.length * roles.length * (1 + (page.states?.length ?? 0)), 0);
   const calls = selection.endpoints.length * roles.length;
   const port = (command, p) => command.replaceAll("{port}", String(p));
-  const lines = ["goldberry diff — dry run: nothing is executed, gold/ is not touched", `base: ${baseRef}`, "baseline:"];
+  const load = resolveLoadTimeout(settings, values["load-timeout-ms"]);
+  const lines = ["goldberry diff — dry run: nothing is executed, gold/ is not touched", `base: ${baseRef}`, `load timeout: ${load.ms} ms (${load.from})`, "baseline:"];
   if (values.baseline) {
     lines.push(`  reuse the saved capture in ${path.resolve(root, values.baseline)} (no worktree, no app)`);
   } else {
@@ -252,6 +256,7 @@ export async function runDiff(opts) {
     result,
     opts,
     roles: rolesOf(root, manifest),
+    loadTimeoutMs: resolveLoadTimeout(settings, opts.loadTimeout).ms,
     variants: variantsFor(experiments),
     noise: null,
   };
@@ -488,7 +493,7 @@ async function withBrowser(ctx, name, storageState, fn) {
   const binary = settings.browser.binary === DEFAULT_SETTINGS.browser.binary ? undefined : settings.browser.binary;
   let ab;
   try {
-    ab = await launch({ session, cwd: root, binary });
+    ab = await launch({ session, cwd: root, binary, loadTimeoutMs: ctx.loadTimeoutMs });
     if (storageState) await ab.cookies.load(storageState);
   } catch (error) {
     throw asEnvError(error);

@@ -195,6 +195,8 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 | Key | Meaning |
 |---|---|
 | `app.baseUrl`, `app.startCommand`, `app.installCommand`, `app.readyPath`, `app.readyTimeoutMs` | How to start and reach the app. With `app.startCommand` set goldberry always starts the app itself (`{port}` becomes `ports.candidate`, or the port `app.baseUrl` names) and refuses a port another process holds; `null` means the server you start yourself at `app.baseUrl` is tested. |
+| `app.loadTimeoutMs` | Page-load timeout of `diff.mjs` and `a11y.mjs` (default 60000 ms); `$GOLDBERRY_LOAD_TIMEOUT_MS` and then `--load-timeout-ms` override it. Sent to agent-browser as `AGENT_BROWSER_DEFAULT_TIMEOUT`. |
+| `app.loginPath` | Path of the sign-in page (default `null`: a final path segment `login`, `log-in`, `signin` or `sign-in`). A visit that ends there is "redirected to login" in `a11y.mjs`. |
 | `app.ready.text`, `app.ready.selector` | Optional: after app.readyPath answers, the served HTML must contain the text and match the selector (#id, .class or tag) within app.readyTimeoutMs, else the diff stops with an environment error naming what never showed. Without them an HTTP answer is enough. |
 | `capture.breakpoints` | Widths whose both sides diff also captures: each width b adds viewports b-1 and b (bp-<width>), as tall as the configured viewport nearest in width. Default []. |
 | `baseline.ref`, `baseline.worktreeDir` | The git ref the baseline is built from and where its worktree lives. |

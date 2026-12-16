@@ -531,6 +531,10 @@ await test("cli: --dry-run prints commands and capture plan, touches nothing, ex
   assert.match(r.stderr, /5 page\(s\) x 2 viewport\(s\) x 1 theme\(s\) x 1 role\(s\) = 10 page captures; 4 endpoint\(s\)/);
   assert.match(r.stderr, /new-nav:B: 10 page captures, 4 calls.*gbxp=new-nav:B.*X-Experiment.*"@new-nav-B"/);
   assert.match(r.stderr, /--noise-mask: the baseline pages are captured a second time/);
+  assert.match(r.stderr, /^load timeout: 60000 ms \(default\)$/m);
+  assert.match(runCli(root, ["--dry-run", "--base", "main"], { GOLDBERRY_LOAD_TIMEOUT_MS: "75000" }).stderr, /^load timeout: 75000 ms \(GOLDBERRY_LOAD_TIMEOUT_MS\)$/m);
+  assert.match(runCli(root, ["--dry-run", "--base", "main", "--load-timeout-ms", "90000"], { GOLDBERRY_LOAD_TIMEOUT_MS: "75000" }).stderr, /^load timeout: 90000 ms \(--load-timeout-ms\)$/m);
+  assert.equal(runCli(root, ["--dry-run", "--load-timeout-ms", "fast"]).code, 2);
   assert.deepEqual(fs.readdirSync(path.join(root, "gold")), before);
   assert.equal(runCli(root, ["--dry-run", "--experiments", "nope"]).code, 2);
   fs.rmSync(root, { recursive: true, force: true });

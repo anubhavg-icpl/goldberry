@@ -49,6 +49,7 @@ import {
   parseArgs,
   printFindings,
   resolveExperiments,
+  resolveLoadTimeout,
   writeArtifact,
 } from "./common.mjs";
 import { CONTROL_VARIANT } from "./experiments.mjs";
@@ -78,6 +79,7 @@ const SPEC = {
   flags: {
     base: { type: "string", meaning: "git ref the change is measured against (recorded in the run)" },
     experiments: { type: "string", meaning: "flag[,flag] or all: also audit every non-control variant and compare it with the control" },
+    "load-timeout-ms": { type: "string", meaning: "page-load timeout in ms (default $GOLDBERRY_LOAD_TIMEOUT_MS, else settings.app.loadTimeoutMs, else 60000)" },
     "dry-run": { type: "bool", meaning: "print the capture plan (binary, axe source, sessions, page URLs) and exit without touching gold/" },
   },
   examples: ["--base main", "--experiments all --base main", "--experiments new-nav", "--dry-run"],
@@ -288,7 +290,7 @@ async function auditVisitAgain(client, { setup, ...visit }) {
  * Control first, then every variant, with one session per visitor.
  * -> { control: Map<key, issue>, unreachable: Map<visitId, message>, experiments: [{ flag, variant, label, suffix, issues, unreachable }], visits, axe }
  */
-async function auditAll({ root, settings, binary, plan, axePath }) {
+async function auditAll({ root, settings, binary, plan, axePath, loadTimeoutMs }) {
   const control = new Map();
   const unreachable = new Map();
   const experiments = plan.variants.map((variant) => ({ ...variant, issues: new Map(), unreachable: new Map() }));
@@ -302,7 +304,7 @@ async function auditAll({ root, settings, binary, plan, axePath }) {
   for (const visitor of plan.visitors) {
     const mine = plan.visits.filter((visit) => visit.visitorIds.includes(visitor.id));
     if (mine.length === 0) continue;
-    const client = await launch({ session: `goldberry-${process.pid}-${++sessionCount}`, cwd: root, binary });
+    const client = await launch({ session: `goldberry-${process.pid}-${++sessionCount}`, cwd: root, binary, loadTimeoutMs });
     try {
       if (visitor.role) await client.cookies.load(visitor.role.storageState);
       for (const run of runs) {
@@ -403,7 +405,7 @@ const axeLabel = (axe) => (axe ? `axe ${axe.axeVersion ?? "unknown"} (${axe.sour
 // ---------------------------------------------------------------------------
 
 /** The capture plan of --dry-run: the binary is looked up but never started. */
-function dryRunLines({ root, settings, binary, plan, axePath, known }) {
+function dryRunLines({ root, settings, binary, plan, axePath, known, load }) {
   let binaryLine;
   try {
     const file = resolveBinary({ binary, cwd: root });
@@ -416,6 +418,7 @@ function dryRunLines({ root, settings, binary, plan, axePath, known }) {
     `binary: ${binaryLine}`,
     `axe: ${axePath ? `project axe-core at ${axePath}` : "agent-browser a11y (vendored axe-core)"}`,
     `known: ${known.size} fingerprint(s) in ${KNOWN_FILE}`,
+    `load timeout: ${load.ms} ms (${load.from})`,
     `viewports: ${plan.viewports.map(viewportLabel).join(", ")}; ${themes}; settle ${settings.app.settleMs}ms`,
     `sessions: ${plan.visitors.map((visitor, n) => `goldberry-${process.pid}-${n + 1} ${visitor.id}${visitor.role ? ` (${visitor.role.storageState})` : ""}`).join("; ")}`,
   ];
@@ -440,9 +443,10 @@ const summaryOf = (visits, violations, unreachableCount, axe) =>
 const summaryLine = (runId, pages, violations, findings) =>
   `a11y: ${runId} pages=${pages} violations=${violations} errors=${bySeverity(findings, "error")} warns=${bySeverity(findings, "warn")}`;
 
-async function stage({ root, base, experimentsValue, dryRun }) {
+async function stage({ root, base, experimentsValue, loadTimeoutValue, dryRun }) {
   const manifest = loadManifest(root);
   const { settings } = manifest;
+  const load = resolveLoadTimeout(settings, loadTimeoutValue);
   const experiments = resolveExperiments(experimentsValue, manifest.experiments);
   const plan = buildPlan(root, manifest, experiments);
   const known = loadKnown(root);
@@ -453,7 +457,7 @@ async function stage({ root, base, experimentsValue, dryRun }) {
   if (dryRun) {
     const runId = process.env.GOLDBERRY_RUN_ID ?? newRunId();
     log.info("dry run: the plan is listed, nothing is captured and gold/ is not touched");
-    dryRunLines({ root, settings, binary, plan, axePath, known }).forEach(log.info);
+    dryRunLines({ root, settings, binary, plan, axePath, known, load }).forEach(log.info);
     log.runLine(`run ${runId} -> ${path.join(root, "gold", "runs", runId)} (dry run: not created)`);
     const line = summaryLine(runId, 0, 0, []);
     process.stdout.write(`${line}\n`);
@@ -468,7 +472,7 @@ async function stage({ root, base, experimentsValue, dryRun }) {
   let pages = 0;
   let violations = 0;
   try {
-    const audited = await auditAll({ root, settings, binary, plan, axePath });
+    const audited = await auditAll({ root, settings, binary, plan, axePath, loadTimeoutMs: load.ms });
     pages = audited.visits;
     const controlFindings = [...audited.control.values()].map((issue) => issueFinding(issue, known));
     experimentResults = audited.experiments.map((variant) => {
@@ -547,6 +551,7 @@ async function main(argv = process.argv.slice(2)) {
         root: process.cwd(),
         base: values.base,
         experimentsValue: values.experiments,
+        loadTimeoutValue: values["load-timeout-ms"],
         dryRun: values["dry-run"] === true,
       })
     ).exitCode;
