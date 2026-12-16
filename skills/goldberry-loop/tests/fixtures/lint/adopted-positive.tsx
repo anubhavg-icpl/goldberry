@@ -22,7 +22,7 @@ export function Adopted({ n, onOpen }) {
       <input className="text-sm" aria-label="Amount" />
       <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
       <svg><path fill="#6366f1" /></svg>
-      <div className="animate-bounce ease-in duration-500 hover:animate-ping will-change-all hover:scale-105 transition-colors">x</div>
+      <div className="animate-bounce ease-in duration-500 hover:animate-ping will-change-all hover:scale-105 transition-shadow hover:shadow-lg">x</div>
       <motion.div initial={{ scale: 0 }} />
       <div className="animate-marquee">x</div>
       <p className="bg-violet-600 text-fuchsia-500">x</p>

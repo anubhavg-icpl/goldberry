@@ -25,7 +25,9 @@
  * - `console`/`errors` buffers survive navigation and carry no timestamp, so
  *   console errors are collected in the page by an init script (one log per
  *   document, frames forwarding to the top window).
- * - agent-browser abandons any command after 30 s; nothing can raise that.
+ * - agent-browser abandons an action (a navigation too) after AGENT_BROWSER_DEFAULT_TIMEOUT ms (25000 when
+ *   unset; seen raising a 28 s page load to pass with 60000). launch() sets it to `loadTimeoutMs` (goldberry's
+ *   page-load timeout, default 60000) and kills a command that runs 10 s longer than that.
  * - A project `agent-browser.json` or the user config can switch the text
  *   output to JSON and screenshots to JPEG, so `--json`, `--screenshot-format png`
  *   and the viewport scale are always passed explicitly.
@@ -47,6 +49,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 const MIN_VERSION = "0.44.0";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** goldberry's page-load timeout when the caller gives none (settings.app.loadTimeoutMs). */
+export const DEFAULT_LOAD_TIMEOUT_MS = 60_000;
+/** A command may run this much longer than the load timeout before it is killed (agent-browser answers first). */
+const COMMAND_MARGIN_MS = 10_000;
 const SPAWN_TIMEOUT_MS = 20_000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const STDERR_TAIL = 600;
@@ -173,7 +179,7 @@ function classify(errorText) {
     return { kind: "lost", hint: "the agent-browser daemon closed the connection (intermittent on a loaded machine); repeat the visit from open()" };
   }
   if (/timed out|Resource temporarily unavailable|outcome_unknown/.test(text)) {
-    return { kind: "timeout", hint: "agent-browser abandons a command after 30 s (a fixed limit): load a smaller page, or wait in shorter steps" };
+    return { kind: "timeout", hint: "raise the page-load timeout (settings.app.loadTimeoutMs, GOLDBERRY_LOAD_TIMEOUT_MS or --load-timeout-ms; default 60000), or load a smaller page" };
   }
   if (/^Evaluation error/.test(text)) return { kind: "script" };
   if (/Failed to read state from/.test(text)) {
@@ -353,7 +359,10 @@ export function stripSnapshotRefs(text) {
 // ---------------------------------------------------------------------------
 
 /**
- * launch({ session, cwd, binary?, headless? = true, cdp?, timeoutMs? = 30000, env? }) -> client
+ * launch({ session, cwd, binary?, headless? = true, cdp?, loadTimeoutMs? = 60000, timeoutMs?, env? }) -> client
+ *
+ * `loadTimeoutMs` is the page-load timeout: every command runs with AGENT_BROWSER_DEFAULT_TIMEOUT=<loadTimeoutMs>
+ * (agent-browser's own action limit), and a command is killed after max(timeoutMs ?? 30000, loadTimeoutMs + 10000) ms.
  *
  * One agent-browser daemon per `session` (letters, digits, "-", "_").
  * `binary` wins over $GOLDBERRY_AGENT_BROWSER, then "agent-browser" on PATH.
@@ -362,8 +371,9 @@ export function stripSnapshotRefs(text) {
  * browser runtime surfaces on the first command with the hint `agent-browser install`.
  */
 export async function launch(opts = {}) {
-  const { session, cwd = process.cwd(), headless = true, cdp, timeoutMs = DEFAULT_TIMEOUT_MS } = opts;
-  const env = { ...process.env, ...opts.env };
+  const { session, cwd = process.cwd(), headless = true, cdp, loadTimeoutMs = DEFAULT_LOAD_TIMEOUT_MS } = opts;
+  const timeoutMs = Math.max(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, loadTimeoutMs + COMMAND_MARGIN_MS);
+  const env = { ...process.env, ...opts.env, AGENT_BROWSER_DEFAULT_TIMEOUT: String(loadTimeoutMs) };
   if (!session) throw new BrowserEnvError("launch needs a session name", { kind: "usage", hint: "session: goldberry-<pid>-<n>" });
   const binary = resolveBinary({ binary: opts.binary, cwd });
   checkVersion(binary, cwd, env);
@@ -433,6 +443,7 @@ export async function launch(opts = {}) {
     session,
     binary,
     timeoutMs,
+    loadTimeoutMs,
 
     /**
      * Navigates and waits for the load event (`waitUntil: "networkidle"` adds a
@@ -450,7 +461,8 @@ export async function launch(opts = {}) {
         if (error.kind !== "navigation" && error.kind !== "timeout") throw error;
         return { status: null, error: error.reason, finalUrl: await currentUrl() };
       }
-      if (waitUntil === "networkidle") await run(["wait", "--load", "networkidle", "--timeout", String(limit)]).catch(optional);
+      // networkidle stays bounded at 30 s whatever the load timeout: polling and sockets never go idle
+      if (waitUntil === "networkidle") await run(["wait", "--load", "networkidle", "--timeout", String(Math.min(limit, DEFAULT_TIMEOUT_MS))]).catch(optional);
       const status = await inPage(NAV_STATUS_JS, limit).catch(optional);
       return { status: typeof status === "number" && status > 0 ? status : null, finalUrl: (await currentUrl()) || nav?.url || url };
     },

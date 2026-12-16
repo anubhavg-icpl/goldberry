@@ -36,8 +36,17 @@ const live = (findings) => findings.filter((f) => f.isNew !== false);
 
 /** Serves the fixture directory on a random port; unknown paths answer 404. */
 function serveFixture() {
+  const hits = new Map();
   const server = http.createServer((req, res) => {
     const pathname = decodeURIComponent(new URL(req.url, "http://fixture").pathname);
+    // /dead.html never answers (the connection is dropped); /flaky.html drops the first request of each ?run=<id> and answers the next
+    const hit = (hits.get(req.url) ?? 0) + 1;
+    hits.set(req.url, hit);
+    if (pathname === "/dead.html" || (pathname === "/flaky.html" && hit === 1)) return req.socket.destroy();
+    if (pathname === "/flaky.html") return res.writeHead(200, { "content-type": TYPES[".html"] }).end('<!doctype html><html lang="en"><head><title>Flaky</title></head><body><main><h1>Flaky</h1></main></body></html>');
+    // /session.html signs the visitor in (cookie auth=ok); /private.html sends everyone without it to /login.html
+    if (pathname === "/session.html") return res.writeHead(200, { "content-type": TYPES[".html"], "set-cookie": "auth=ok; path=/" }).end('<!doctype html><html lang="en"><head><title>Session</title></head><body><main><h1>Signed in</h1></main></body></html>');
+    if (pathname === "/private.html" && !/(?:^|;\s*)auth=ok/.test(req.headers.cookie ?? "")) return res.writeHead(302, { location: "/login.html?next=%2Fprivate.html" }).end();
     const file = path.join(FIXTURE, pathname === "/" ? "index.html" : pathname);
     // the "variant" page is only missing for the nav:B experiment: exp.variant-unreachable
     const notServed = pathname === "/variant.html" && req.url.includes("gbxp=nav:B");
@@ -130,9 +139,10 @@ function flakyDriver(dir) {
 
 /** `pages, violations, errors, warns` of the final `a11y:` line. */
 function summaryOf(line) {
-  const match = /^a11y: (\S+) pages=(\d+) violations=(\d+) errors=(\d+) warns=(\d+)$/.exec(line);
+  const match = /^a11y: (\S+) pages=(\d+) violations=(\d+) errors=(\d+) warns=(\d+) unreachable=(\d+)$/.exec(line);
   assert.ok(match, `not a summary line: ${JSON.stringify(line)}`);
-  return { runId: match[1], pages: Number(match[2]), violations: Number(match[3]), errors: Number(match[4]), warns: Number(match[5]) };
+  const summary = { runId: match[1], pages: Number(match[2]), violations: Number(match[3]), errors: Number(match[4]), warns: Number(match[5]) };
+  return Number(match[6]) > 0 ? { ...summary, unreachable: Number(match[6]) } : summary;
 }
 
 /** A temporary project with a gold/manifest.json pointing at the fixture. */
@@ -146,7 +156,7 @@ function makeProject(baseUrl) {
     },
     roles: [{ id: "admin", storageState: "gold/auth/admin.json" }],
     pages: [
-      { id: "home", path: "/", roles: ["admin"] },
+      { id: "home", path: "/" },
       { id: "next", path: "/next.html", dismiss: [".nothing-to-dismiss"] },
       { id: "variant", path: "/variant.html", states: [{ id: "open", query: "?tab=1" }] },
     ],
@@ -157,10 +167,23 @@ function makeProject(baseUrl) {
   return root;
 }
 
+/** A temporary project for the env-error and role tests: `pages` and `roles` as given, one desktop viewport. */
+function makeAuthProject(baseUrl, { pages, roles = [], app = {} }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-a11y-auth-"));
+  const manifest = { version: 1, settings: { app: { baseUrl, settleMs: 50, ...app }, capture: { viewports: [{ name: "desktop", width: 1280, height: 800 }] } }, roles, pages };
+  fs.mkdirSync(path.join(root, "gold"), { recursive: true });
+  fs.writeFileSync(path.join(root, "gold", "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  return root;
+}
+
 const rules = (result) => (result?.checks?.[0]?.findings ?? []).map((f) => f.rule);
+const envErrorsOf = (result) => (result?.envErrors ?? []).map((e) => `${e.page}|${e.visitor}|${e.kind}`).sort();
 
 let failed = 0;
+/** GOLDBERRY_TEST_FILTER=<substring> runs only the tests whose name contains it (as in diff.mjs). */
+const FILTER = process.env.GOLDBERRY_TEST_FILTER;
 async function test(name, fn) {
+  if (FILTER && !name.includes(FILTER)) return;
   const started = Date.now();
   try {
     await fn();
@@ -364,6 +387,31 @@ try {
     }
   });
 
+  // Regression (UEC run 2026-12-15): agent-browser gives up on a navigation after its own 25 s action limit; goldberry's
+  // load timeout (default 60000 ms) reaches it as AGENT_BROWSER_DEFAULT_TIMEOUT and the per-command kill limit follows it.
+  await test("loadTimeoutMs: passed to agent-browser as AGENT_BROWSER_DEFAULT_TIMEOUT; the command limit is the load timeout plus a margin", async () => {
+    const wrapper = path.join(work, "agent-browser-env");
+    const envFile = path.join(work, "env-seen");
+    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$AGENT_BROWSER_DEFAULT_TIMEOUT" >> "${envFile}"\nexec "\${GOLDBERRY_REAL_BINARY:-agent-browser}" "$@"\n`);
+    fs.chmodSync(wrapper, 0o755);
+    const client = await launch({ session: sessionName(), cwd: work, binary: wrapper, loadTimeoutMs: 45_000, env: { GOLDBERRY_REAL_BINARY: BINARY ?? "agent-browser" } });
+    try {
+      assert.equal((await client.open(`${baseUrl}/next.html`)).status, 200);
+      assert.equal(client.loadTimeoutMs, 45_000);
+      assert.ok(client.timeoutMs >= 55_000, `command limit ${client.timeoutMs}`);
+    } finally {
+      await client.close();
+    }
+    const seen = [...new Set(fs.readFileSync(envFile, "utf8").trim().split("\n"))];
+    assert.deepEqual(seen, ["45000"], "every command (and so the daemon it starts) sees the load timeout");
+    const plain = await launch({ session: sessionName(), cwd: work, binary: BINARY });
+    try {
+      assert.equal(plain.loadTimeoutMs, 60_000, "the default load timeout");
+    } finally {
+      await plain.close();
+    }
+  });
+
   await test("missing binary: BrowserEnvError with the install hint", async () => {
     await assert.rejects(
       launch({ session: sessionName(), cwd: work, binary: "/nonexistent/agent-browser" }),
@@ -400,6 +448,10 @@ try {
       assert.match(run.stderr, new RegExp(`^  home anonymous desktop light ${esc}/$`, "m"));
       assert.match(run.stderr, new RegExp(`^  home anonymous desktop light ${esc}/\\?gbxp=nav:B$`, "m"));
       assert.match(run.stderr, /role "admin" has no storageState file/);
+      assert.doesNotMatch(run.stderr, /^  \S+ admin /m, "a role without a state file has no visits");
+      assert.match(run.stderr, /^load timeout: 60000 ms \(default\)$/m);
+      const flagged = await runStage(root, "dry", ["--dry-run", "--load-timeout-ms", "90000"], { GOLDBERRY_LOAD_TIMEOUT_MS: "75000" });
+      assert.match(flagged.stderr, /^load timeout: 90000 ms \(--load-timeout-ms\)$/m);
       assert.deepEqual(summaryOf(run.lastLine), { runId: "dry", pages: 0, violations: 0, errors: 0, warns: 0 });
       assert.equal(fs.existsSync(path.join(root, "gold", "runs")), false, "a dry run creates no run dir");
     });
@@ -539,6 +591,96 @@ try {
       assert.match(run.result.checks[0].findings[0].message, /ERR_CONNECTION_REFUSED/);
     } finally {
       fs.rmSync(down, { recursive: true, force: true });
+    }
+  });
+  // Regression (UEC run 2026-12-15): one page that failed to load (ERR_ADDRESS_UNREACHABLE on a flaky network) ended the
+  // whole stage with no result. A navigation failure is retried, then recorded for that page, and the audit goes on.
+  await test("a11y stage: a page that never loads is retried, recorded as an env error and skipped; a flaky page passes on retry; the others are audited; exit 2", async () => {
+    const project = makeAuthProject(baseUrl, {
+      pages: [
+        { id: "home", path: "/" },
+        { id: "dead", path: "/dead.html" },
+        { id: "flaky", path: "/flaky.html?run=nav" },
+        { id: "next", path: "/next.html" },
+      ],
+    });
+    try {
+      const run = await runStage(project, "nav");
+      assert.equal(run.status, 2, run.stderr);
+      const check = run.result.checks[0];
+      assert.equal(check.status, "error");
+      assert.match(check.reason, /1 visit\(s\) not audited: 1 page load failure\(s\)/);
+      assert.deepEqual(envErrorsOf(run.result), ["dead|anonymous|navigation"]);
+      assert.deepEqual(check.envErrors, run.result.envErrors, "the check carries its env errors too");
+      const dead = run.result.envErrors[0];
+      assert.equal(dead.attempts, 3);
+      assert.match(dead.message, /^page could not be loaded after 3 attempt\(s\): .*ERR_/);
+      assert.deepEqual(dead.contexts, ["desktop/light/anonymous"]);
+      // accessibility findings stay findings: the home page still fails button-name and image-alt
+      assert.ok(rules(run.result).includes("a11y.axe.button-name"), rules(run.result).join(", "));
+      assert.ok(check.findings.every((f) => f.page !== "dead" && !f.rule.startsWith("a11y.runtime")), "an env error is not a finding");
+      assert.deepEqual(summaryOf(run.lastLine), { runId: "nav", pages: 3, violations: check.findings.length, errors: live(check.findings).filter((f) => f.severity === "error").length, warns: 0, unreachable: 1 });
+      assert.match(run.stderr, /dead desktop\/light\/anonymous: page could not be loaded after 3 attempt/);
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  // Regression (UEC run 2026-12-15): every page was audited signed out; a signed-out visit landed on /login, so the login
+  // page's violations were reported once per route. A page with roles is audited only as those roles; a visit that ends
+  // on the login page is "redirected to login" (an auth problem), never audited as the page it asked for.
+  await test("a11y stage: roles — a page with roles is audited only as its roles; a redirect to the login page is an env error, not an audit; --roles picks the visitors", async () => {
+    const project = makeAuthProject(baseUrl, {
+      roles: [
+        { id: "admin", storageState: "gold/auth/admin.json" },
+        { id: "viewer", storageState: "gold/auth/viewer.json" },
+      ],
+      pages: [
+        { id: "home", path: "/" },
+        { id: "private", path: "/private.html", roles: ["admin"] },
+        { id: "open-private", path: "/private.html" },
+        { id: "viewer-only", path: "/next.html", roles: ["viewer"] },
+      ],
+    });
+    try {
+      const admin = await launch({ session: sessionName(), cwd: project, binary: BINARY });
+      try {
+        await admin.open(`${baseUrl}/session.html`);
+        fs.mkdirSync(path.join(project, "gold", "auth"), { recursive: true });
+        await admin.cookies.save(path.join(project, "gold", "auth", "admin.json"));
+      } finally {
+        await admin.close();
+      }
+      const dry = await runStage(project, "roles-dry", ["--dry-run"]);
+      assert.equal(dry.status, 0, dry.stderr);
+      assert.doesNotMatch(dry.stderr, /^  private anonymous /m, "a page with roles is never planned signed out");
+      assert.match(dry.stderr, /^  private admin desktop light /m);
+      assert.match(dry.stderr, /^  viewer-only viewer desktop light .* \(not audited: role "viewer" has no storageState file at gold\/auth\/viewer\.json\)$/m);
+
+      const run = await runStage(project, "roles");
+      assert.equal(run.status, 2, run.stderr);
+      assert.deepEqual(envErrorsOf(run.result), ["open-private|anonymous|login-redirect", "viewer-only|viewer|no-auth-state"]);
+      const redirect = run.result.envErrors.find((e) => e.kind === "login-redirect");
+      assert.match(redirect.message, /^redirected to login \(.*\/login\.html\?next=%2Fprivate\.html\): the anonymous visitor is not signed in/);
+      const findings = run.result.checks[0].findings;
+      assert.ok(!findings.some((f) => f.rule === "a11y.axe.label"), "the login page's unlabeled input is never reported against the page that redirected");
+      assert.ok(findings.filter((f) => f.page === "home").some((f) => f.contexts.includes("desktop/light/anonymous") && f.contexts.includes("desktop/light/admin")), "a public page: signed out and as every role with a state file");
+      assert.ok(findings.every((f) => f.page !== "private"), "the private page, seen as admin, is clean");
+      assert.match(run.result.checks[0].reason, /1 redirected to login/);
+      assert.match(run.result.checks[0].reason, /1 without a signed-in state/);
+      assert.equal(summaryOf(run.lastLine).pages, 4, "home x2, private as admin, open-private as admin");
+
+      const adminOnly = await runStage(project, "roles-admin", ["--roles", "admin"]);
+      assert.equal(adminOnly.status, 1, adminOnly.stderr);
+      assert.deepEqual(adminOnly.result.envErrors, []);
+      assert.ok(adminOnly.result.checks[0].findings.every((f) => f.contexts.every((c) => c.endsWith("/admin"))), "--roles admin: no anonymous visit");
+      assert.equal(summaryOf(adminOnly.lastLine).pages, 3);
+
+      const unknown = await runStage(project, "roles-bad", ["--roles", "root"]);
+      assert.equal(unknown.status, 2);
+      assert.match(unknown.stderr, /--roles: unknown role "root" \(known: anonymous, admin, viewer\)/);
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
     }
   });
 } finally {

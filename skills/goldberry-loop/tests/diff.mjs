@@ -12,7 +12,7 @@
  * or GOLDBERRY_AGENT_BROWSER). Exit 0 = every check passed; anything else is a failure.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -26,6 +26,7 @@ import { variantsFor, variantHeaders } from "../scripts/experiments.mjs";
 import { DiffEnvError, joinUrl, startApp, waitUntilReady, withPort, withQuery } from "../scripts/serve.mjs";
 import { prepareCandidate } from "../scripts/baseline.mjs";
 import { captureViewports, runDiff } from "../scripts/diff.mjs";
+import { launch } from "../scripts/ab.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.join(HERE, "..", "scripts");
@@ -531,6 +532,10 @@ await test("cli: --dry-run prints commands and capture plan, touches nothing, ex
   assert.match(r.stderr, /5 page\(s\) x 2 viewport\(s\) x 1 theme\(s\) x 1 role\(s\) = 10 page captures; 4 endpoint\(s\)/);
   assert.match(r.stderr, /new-nav:B: 10 page captures, 4 calls.*gbxp=new-nav:B.*X-Experiment.*"@new-nav-B"/);
   assert.match(r.stderr, /--noise-mask: the baseline pages are captured a second time/);
+  assert.match(r.stderr, /^load timeout: 60000 ms \(default\)$/m);
+  assert.match(runCli(root, ["--dry-run", "--base", "main"], { GOLDBERRY_LOAD_TIMEOUT_MS: "75000" }).stderr, /^load timeout: 75000 ms \(GOLDBERRY_LOAD_TIMEOUT_MS\)$/m);
+  assert.match(runCli(root, ["--dry-run", "--base", "main", "--load-timeout-ms", "90000"], { GOLDBERRY_LOAD_TIMEOUT_MS: "75000" }).stderr, /^load timeout: 90000 ms \(--load-timeout-ms\)$/m);
+  assert.equal(runCli(root, ["--dry-run", "--load-timeout-ms", "fast"]).code, 2);
   assert.deepEqual(fs.readdirSync(path.join(root, "gold")), before);
   assert.equal(runCli(root, ["--dry-run", "--experiments", "nope"]).code, 2);
   fs.rmSync(root, { recursive: true, force: true });
@@ -1004,6 +1009,157 @@ if (driver.status !== 0) {
     assert.equal(await portOpen(c), false);
     assert.equal(await portOpen(b), false);
     fs.rmSync(r, { recursive: true, force: true });
+  });
+
+  // Regression (UEC run 2026-12-15): a deployed site could not be diffed (diff wanted app.startCommand and a git worktree),
+  // a finished run's own capture could not become the baseline, and live data (a clock, counters) changed every page.
+  await test("integration: remote mode — --url (or no app.startCommand) captures the running site only; --save-baseline records the first baseline, --baseline DIR compares, --from-run saves a finished run; page masks hide live regions", async () => {
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-remote-"));
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-remote-site-"));
+    copyFixture("noise", site);
+    const port = await freePort();
+    const server = spawn(process.execPath, [path.join(site, "server.js"), "--root", site, "--port", String(port)], { stdio: "ignore" });
+    try {
+      await waitUntilReady(`http://127.0.0.1:${port}/`, 10000);
+      const url = `http://127.0.0.1:${port}`;
+      const unused = await freePort();
+      const pages = (mask) => [{ id: "status", path: "/", ...(mask ? { mask } : {}) }];
+      // a start command that would fail: with --url it is never run
+      writeManifest(r, { candidate: unused, baseline: await freePort(), app: { startCommand: "node -e process.exit(7)", installCommand: "false" }, extra: { pages: pages(["#clock"]), endpoints: [], experiments: [] } });
+      const first = runCli(r, ["--url", url, "--base", "remote-1", "--run-id", "r-remote-1", "--save-baseline"]);
+      assert.equal(first.code, 0, first.stderr);
+      const d1 = readJson(path.join(runDir(r, "r-remote-1"), "diff.json"));
+      assert.equal(d1.candidate.url, url);
+      assert.deepEqual(d1.baseline, { remote: true, dir: null, savedTo: path.join(r, "gold", "baselines", "remote-1") });
+      assert.ok(d1.findings.every((f) => f.rule === "diff.no-baseline"), ruleIds(d1).join(", "));
+      assert.equal(fs.existsSync(path.join(r, "gold", "worktrees")), false, "remote mode never creates a worktree");
+      const saved = path.join(r, "gold", "baselines", "remote-1");
+      for (const rel of ["pages", "api", "capture.json", "pages/status/desktop-light.png"]) assert.ok(fs.existsSync(path.join(saved, rel)), rel);
+      assert.equal(fs.existsSync(path.join(saved, "diff.json")), false, "only the capture is saved, not the run's artifacts");
+      assert.ok(readJson(path.join(saved, "capture.json")).pages.every((p) => p.maskRegions.length === 1 && p.maskRegions[0].selector === "#clock"));
+
+      const second = runCli(r, ["--url", url, "--baseline", "gold/baselines/remote-1", "--run-id", "r-remote-2"]);
+      assert.equal(second.code, 0, second.stderr);
+      const d2 = readJson(path.join(runDir(r, "r-remote-2"), "diff.json"));
+      for (const page of d2.pages) {
+        assert.equal(page.status, "unchanged", `${page.viewport}: ${page.status} (the clock is masked)`);
+        assert.ok(page.maskRegions.length >= 1 && page.maskRegions.every((m) => m.width > 0), JSON.stringify(page.maskRegions));
+      }
+      assert.match(second.stdout, /^diff: r-remote-2 pages=2 changed=0 broken=0 errors=0 warns=0 parked=0$/m);
+
+      // without the mask the clock is a change on every page
+      writeManifest(r, { candidate: unused, baseline: await freePort(), app: { startCommand: null, baseUrl: url }, extra: { pages: pages(null), endpoints: [], experiments: [] } });
+      const unmasked = runCli(r, ["--baseline", "gold/baselines/remote-1", "--run-id", "r-remote-3"]);
+      assert.equal(unmasked.code, 0, unmasked.stderr);
+      assert.ok(readJson(path.join(runDir(r, "r-remote-3"), "diff.json")).pages.every((p) => p.status === "changed"), "app.startCommand null: the site at app.baseUrl is the remote candidate");
+      // no baseline and nothing to save: an environment error that says what to pass
+      const none = runCli(r, ["--run-id", "r-remote-4"]);
+      assert.equal(none.code, 2, none.stderr);
+      assert.match(none.stderr, /remote mode .*pass --baseline DIR .* or --save-baseline/);
+      assert.equal(fs.existsSync(path.join(r, "gold", "worktrees")), false);
+
+      // a finished run's capture becomes a baseline without capturing anything
+      const fromRun = runCli(r, ["--from-run", "r-remote-2", "--save-baseline", "--base", "remote-2"]);
+      assert.equal(fromRun.code, 0, fromRun.stderr);
+      assert.match(fromRun.stderr, /baseline saved: .*gold\/baselines\/remote-2/);
+      assert.ok(fs.existsSync(path.join(r, "gold", "baselines", "remote-2", "pages", "status", "mobile-light.png")));
+      assert.deepEqual(readJson(path.join(r, "gold", "baselines", "remote-2", "capture.json")).pages.length, 2);
+      assert.equal(runCli(r, ["--from-run", "r-remote-2"]).code, 2, "--from-run needs --save-baseline");
+      assert.equal(runCli(r, ["--from-run", "nope", "--save-baseline"]).code, 2, "an unknown run is a usage error");
+
+      // a mask entry must be a selector or a { x, y, width, height } region
+      writeManifest(r, { candidate: unused, baseline: unused, app: { startCommand: null, baseUrl: url }, extra: { pages: pages([{ x: 1 }]), endpoints: [], experiments: [] } });
+      const bad = runCli(r, ["--dry-run"]);
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /pages\[0\]\.mask\[0\] must be a CSS selector or \{ x, y, width, height \}/);
+    } finally {
+      server.kill();
+      fs.rmSync(r, { recursive: true, force: true });
+      fs.rmSync(site, { recursive: true, force: true });
+    }
+  });
+
+  // Regression (UEC run 2026-12-15): diff captured every page signed out and as every role, whatever page.roles said,
+  // and diffed the login page it was redirected to as if it were the page.
+  await test("integration: roles — a page with roles is captured only as its roles; --roles picks the visitors; a redirect to the login page is an env error (exit 2), not a diff", async () => {
+    // a separate process: runCli blocks this one (spawnSync), so a server in it could not answer
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-diff-roles-site-"));
+    fs.writeFileSync(
+      path.join(site, "server.mjs"),
+      `import http from "node:http";
+const page = (title) => \`<!doctype html><html lang="en"><head><title>\${title}</title></head><body><main><h1>\${title}</h1></main></body></html>\`;
+const server = http.createServer((req, res) => {
+  const { pathname } = new URL(req.url, "http://localhost");
+  const signedIn = /(?:^|;\\s*)auth=ok/.test(req.headers.cookie ?? "");
+  if (pathname === "/session") return res.writeHead(200, { "content-type": "text/html", "set-cookie": "auth=ok; path=/" }).end(page("Session"));
+  if (pathname === "/private" && !signedIn) return res.writeHead(302, { location: "/login?next=%2Fprivate" }).end();
+  const title = { "/": "Home", "/private": "Private", "/login": "Sign in" }[pathname];
+  if (!title) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": "text/html" }).end(page(title));
+});
+server.listen(Number(process.argv[2]), "127.0.0.1");
+`,
+    );
+    const sitePort = await freePort();
+    const server = spawn(process.execPath, [path.join(site, "server.mjs"), String(sitePort)], { stdio: "ignore" });
+    const url = `http://127.0.0.1:${sitePort}`;
+    await waitUntilReady(`${url}/`, 10000);
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-diff-roles-"));
+    try {
+      fs.mkdirSync(path.join(r, "gold", "auth"), { recursive: true });
+      const ab = await launch({ session: `goldberry-diff-roles-${process.pid}`, cwd: r });
+      try {
+        await ab.open(`${url}/session`);
+        await ab.cookies.save(path.join(r, "gold", "auth", "admin.json"));
+      } finally {
+        await ab.close();
+      }
+      const port = await freePort();
+      writeManifest(r, {
+        candidate: port,
+        baseline: port,
+        viewports: [{ name: "desktop", width: 800, height: 600 }],
+        app: { startCommand: null, baseUrl: url },
+        extra: {
+          roles: [{ id: "admin", storageState: "gold/auth/admin.json" }, { id: "viewer", storageState: "gold/auth/viewer.json" }],
+          pages: [{ id: "home", path: "/" }, { id: "private", path: "/private", roles: ["admin"] }, { id: "open-private", path: "/private" }],
+          endpoints: [],
+          experiments: [],
+        },
+      });
+      const out = runCli(r, ["--base", "roles", "--run-id", "r-roles", "--save-baseline"]);
+      assert.ok(fs.existsSync(path.join(runDir(r, "r-roles"), "capture.json")), out.stderr);
+      const d = readJson(path.join(runDir(r, "r-roles"), "diff.json"));
+      const captured = readJson(path.join(runDir(r, "r-roles"), "capture.json")).pages.map((p) => `${p.page}|${p.role ?? "anonymous"}|${p.status}`);
+      assert.deepEqual(captured.sort(), ["home|admin|ok", "home|anonymous|ok", "open-private|admin|ok", "open-private|anonymous|login-redirect", "private|admin|ok"].sort());
+      assert.deepEqual(d.envErrors.map((e) => `${e.page}|${e.visitor}|${e.kind}`), ["open-private|anonymous|login-redirect"]);
+      assert.match(d.envErrors[0].message, /redirected to login \(http:\/\/127\.0\.0\.1:\d+\/login\?next=%2Fprivate\)/);
+      assert.ok(!d.findings.some((f) => f.page === "open-private" && f.role === null && f.rule !== "diff.no-baseline"), "a redirected capture is not diffed");
+      assert.equal(out.code, 2, "a page that could not be captured makes the diff incomplete: exit 2");
+      assert.match(out.stderr, /role "viewer" has no storageState file/);
+
+      // --roles admin: anonymous is not captured at all
+      const admin = runCli(r, ["--baseline", "gold/baselines/roles", "--run-id", "r-roles-admin", "--roles", "admin"]);
+      assert.equal(admin.code, 0, admin.stderr);
+      const adminPages = readJson(path.join(runDir(r, "r-roles-admin"), "capture.json")).pages;
+      assert.deepEqual([...new Set(adminPages.map((p) => p.role))], ["admin"]);
+      assert.ok(readJson(path.join(runDir(r, "r-roles-admin"), "diff.json")).pages.every((p) => p.status === "unchanged"));
+      const bad = runCli(r, ["--baseline", "gold/baselines/roles", "--roles", "root"]);
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /--roles: unknown role "root" \(known: anonymous, admin, viewer\)/);
+      // a page whose role has no state file: not captured, an env error (never a signed-out capture)
+      const viewer = runCli(r, ["--baseline", "gold/baselines/roles", "--run-id", "r-roles-viewer", "--roles", "viewer"]);
+      assert.equal(viewer.code, 2);
+      const vd = readJson(path.join(runDir(r, "r-roles-viewer"), "diff.json"));
+      assert.deepEqual(vd.pages, []);
+      assert.deepEqual(vd.envErrors.map((e) => `${e.page}|${e.visitor}|${e.kind}`), ["home|viewer|no-auth-state", "open-private|viewer|no-auth-state"]);
+      const dry = runCli(r, ["--dry-run", "--baseline", "gold/baselines/roles"]);
+      assert.match(dry.stdout + dry.stderr, /private: admin/);
+    } finally {
+      server.kill();
+      fs.rmSync(r, { recursive: true, force: true });
+      fs.rmSync(site, { recursive: true, force: true });
+    }
   });
 
   await test("integration: diff.page.clipped-content (error when new, warn when the baseline had it) for a table under overflow-x: hidden, none under overflow-x: auto; perf.cls-interactive-moved when a late banner moves a button", async () => {

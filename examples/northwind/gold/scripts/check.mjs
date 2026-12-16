@@ -48,13 +48,13 @@ import {
   resultLine,
   walkFiles,
 } from "./common.mjs";
-import { activeRules, lintFile, lintText, markBaseline } from "./lint/index.mjs";
+import { activeRules, lintFile, lintText, markBaseline, projectWaivers } from "./lint/index.mjs";
 import { loadTokens } from "./lint/colors.mjs";
 import { changedLines } from "./lint/changed-lines.mjs";
 import { scanFixer } from "./lint/fixer.mjs";
 import { removedSignals } from "./lint/removed.mjs";
 import { findMovementIn, hasReducedMotionGuard } from "./lint/motion-rules.mjs";
-import { braceBlocks, lineIndexer, views, tailwindMajor } from "./lint/util.mjs";
+import { braceBlocks, hasElementCalls, lineIndexer, views, tailwindMajor } from "./lint/util.mjs";
 import { runOpenApi } from "./openapi-diff.mjs";
 import { runTrace } from "./trace.mjs";
 import { devexTouched, runGuard } from "./guard.mjs";
@@ -88,12 +88,19 @@ const isFile = (root, rel) => fs.statSync(path.join(root, rel)).isFile();
 /** The slop check: the lint rules over the UI files (changed files only with --base; findings at base are isNew:false). */
 function runSlop({ root, settings, base, failOn, rules }) {
   const id = "slop";
-  const { include, exclude } = settings.slop;
+  const { include, exclude, includeWithElementCalls: withCalls = [] } = settings.slop;
+  // plain script files (.ts, .js) are UI only when they render markup with createElement: the others are never linted
+  const rendersMarkup = (file) => hasElementCalls(fs.readFileSync(path.join(root, file), "utf8"));
+  const picked = (file) => include.some((g) => matchesGlob(file, g)) || (withCalls.some((g) => matchesGlob(file, g)) && rendersMarkup(file));
   let files;
   if (base) {
     if (!git.isRepo(root)) return { id, status: "skipped", summary: "skipped — not a git repository: --base cannot select the changed files", reason: "not a git repository", findings: [] };
-    files = git.changedFiles(root, base).filter((file) => fs.existsSync(path.join(root, file)) && isFile(root, file) && include.some((g) => matchesGlob(file, g)) && !exclude.some((g) => matchesGlob(file, g)));
-  } else files = walkFiles(root, include, exclude);
+    files = git.changedFiles(root, base).filter((file) => fs.existsSync(path.join(root, file)) && isFile(root, file) && !exclude.some((g) => matchesGlob(file, g)) && picked(file));
+  } else {
+    const listed = new Set(walkFiles(root, include, exclude));
+    const scripts = withCalls.length > 0 ? walkFiles(root, withCalls, exclude).filter((file) => !listed.has(file) && rendersMarkup(file)) : [];
+    files = [...listed, ...scripts].sort();
+  }
 
   const tokens = settings.slop.tokensFile ? loadTokens(root, settings.slop.tokensFile) : null;
   const env = { tailwindMajor: tailwindMajor(root) };
@@ -105,13 +112,23 @@ function runSlop({ root, settings, base, failOn, rules }) {
   let isNewCount = 0;
   let movement = null;
   let movementFile = null;
+  // project waivers (slop.rules overrides with a reason): an `off` rule still runs so the waiver can say what it hides
+  const waivers = projectWaivers(settings).map((w) => ({ ...w, findings: 0 }));
+  const waiverOf = new Map(waivers.map((w) => [w.rule, w]));
+  const hiddenRules = waivers.filter((w) => w.severity === "off" && w.definition).map((w) => w.definition);
   for (const file of files) {
     const text = textOf(file);
     const { findings: found, linted } = lintFile(root, file, settings, rules, tokens, env);
     if (!linted) continue;
+    if (hiddenRules.length > 0) for (const hidden of lintFile(root, file, settings, hiddenRules, tokens, env).findings) waiverOf.get(hidden.rule).findings += 1;
     if (base) markBaseline(found, lintText(git.fileAtRef(root, base, file) ?? "", file, settings, rules, tokens, env));
     for (const f of found) {
       const full = finding(f.rule, `${file}:${f.line}`, f.message, { source: f.source ?? "slop", severity: f.severity, file, line: f.line, snippet: f.snippet, fix: f.fix, isNew: f.isNew !== false });
+      const waiver = waiverOf.get(f.rule);
+      if (waiver) {
+        full.waived = waiver.message;
+        waiver.findings += 1;
+      }
       if (full.isNew) isNewCount += 1;
       findings.push(full);
     }
@@ -140,8 +157,13 @@ function runSlop({ root, settings, base, failOn, rules }) {
     isNewCount += 1;
   }
   const changed = base ? ` changed UI file(s) of the changeset` : " file(s)";
-  const summary = `${files.length}${changed} linted, ${findings.length} finding(s) (${isNewCount} new)`;
-  return { id, status: failingAt(findings, failOn) ? "fail" : "pass", summary, findings, files: files.length };
+  const summary = `${files.length}${changed} linted, ${findings.length} finding(s) (${isNewCount} new)${waivers.length > 0 ? `; ${waivers.length} rule(s) waived by project` : ""}`;
+  for (const w of waivers) {
+    const effect = w.severity === "off" ? `${w.findings} finding(s) not reported` : `${w.findings} finding(s) lowered from ${w.default} to ${w.severity}`;
+    log.info(`${w.rule}: ${w.message} (${effect})`);
+  }
+  const waived = waivers.map(({ definition, ...w }) => w);
+  return { id, status: failingAt(findings, failOn) ? "fail" : "pass", summary, findings, files: files.length, ...(waived.length > 0 ? { waived } : {}) };
 }
 
 const REMOVED_FIX = "restore the attribute in the same change, or replace it with an equivalent (aria-labelledby for aria-label, a focus ring for outline)";
@@ -356,7 +378,9 @@ async function runA11yStage({ root, settings, run, base, experimentsValue, dryRu
   const summary =
     stageChecks.map((c) => `${c.id}: ${c.summary ?? c.status}`).join("; ") ||
     `${findings.length} finding(s)`;
-  return { id, status, summary: summary + (experiments.length > 0 ? `; ${experiments.length} variant run(s)` : ""), reason, envError, findings, experiments };
+  // pages the stage could not audit (navigation failure, redirect to login, no signed-in state): listed apart from the findings
+  const envErrors = Array.isArray(artifact.envErrors) ? artifact.envErrors : stageChecks.flatMap((c) => (Array.isArray(c.envErrors) ? c.envErrors : []));
+  return { id, status, summary: summary + (experiments.length > 0 ? `; ${experiments.length} variant run(s)` : ""), reason, envError, findings, experiments, ...(envErrors.length > 0 ? { envErrors } : {}) };
 }
 
 // --- phase (optional, vercel-labs/phase scanner) ---------------------------------------------
@@ -564,6 +588,8 @@ async function main() {
       }
       const entry = { id, status: result.status, summary: result.summary, ...(result.reason ? { reason: result.reason } : {}), findings: result.findings ?? [], durationMs: Date.now() - started };
       if (result.skipped?.length) entry.skipped = result.skipped;
+      if (result.waived?.length) entry.waived = result.waived;
+      if (result.envErrors?.length) entry.envErrors = result.envErrors;
       if (result.command) entry.command = result.command;
       if (result.envError) envError ??= new Error(result.reason ?? `${id} reported an environment error`);
       if (result.status === "error") envError ??= new Error(result.reason ?? `${id} failed to run`);

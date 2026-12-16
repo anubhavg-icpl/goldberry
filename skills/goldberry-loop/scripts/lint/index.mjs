@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ConfigError, parseRuleOverride, severityRank } from "../common.mjs";
-import { braceBlocks, findTags, inRegexLiteral, lineIndexer, tagEnd, uiTextSpans, views } from "./util.mjs";
+import { braceBlocks, classScopes, findElementCalls, findTags, inRegexLiteral, lineIndexer, tagEnd, tagInner, uiTextSpans, views } from "./util.mjs";
 import { defaultGradient, gradientText } from "./gradients.mjs";
 import { glassmorphism, glow } from "./effects.mjs";
 import { genericHeading, loremIpsum, placeholderName, vagueError } from "./copy.mjs";
@@ -145,6 +145,18 @@ export function ruleOverrides(settings) {
   return entries;
 }
 
+/**
+ * Project waivers: every `slop.rules` override that turns a rule off or lowers it AND records a reason, in RULES order:
+ * [{ rule, severity, default, reason, by, review, message: "waived by project: <reason>", definition }].
+ * `definition` is the rule at its declared severity, so the caller can count what an `off` waiver hides. An override
+ * without a reason is not a waiver (trace.override-without-reason reports it).
+ */
+export function projectWaivers(settings) {
+  return ruleOverrides(settings)
+    .filter((o) => o.lowered && o.reason !== null && !o.setting)
+    .map((o) => ({ rule: o.rule, severity: o.severity, default: o.default, reason: o.reason, by: o.by, review: o.review, message: `waived by project: ${o.reason}`, definition: RULES.find((rule) => rule.id === o.rule) }));
+}
+
 /** The rules in force: `slop.rules` overrides (string or object form, full or short id), emoji allowed via slop.allowEmoji, raw-color only with a tokens file. */
 export function activeRules(settings) {
   const overrides = settings.slop.rules;
@@ -181,6 +193,8 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
   const rawLines = text.split("\n");
   let blocks = null;
   let uiText = null;
+  let calls = null;
+  let scopes = null;
   const findings = [];
   const ctx = {
     kind,
@@ -201,7 +215,21 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
     uiText() {
       return (uiText ??= uiTextSpans(code));
     },
-    tags: (name) => findTags(structure, code, name, lineOf),
+    /** The class expressions of a markup file (className values, className props, cn()/clsx() calls): [[start, end)]. */
+    classScopes() {
+      return (scopes ??= kind === "css" ? [] : classScopes(structure));
+    },
+    /** Opening tags named `name` (a regex source) in document order: JSX/HTML tags and, in markup files, `createElement(name, props, …)` calls. */
+    tags(name) {
+      const tags = findTags(structure, code, name, lineOf);
+      if (kind === "css") return tags;
+      calls ??= findElementCalls(structure, code, lineOf);
+      const named = new RegExp(`^(?:${name})$`);
+      const fromCalls = calls.filter((call) => named.test(call.name));
+      return fromCalls.length === 0 ? tags : [...tags, ...fromCalls].sort((a, b) => a.start - b.start);
+    },
+    /** The content of a tag up to its closing tag (null when it never closes); a createElement call gives its rendered children. */
+    tagInner: (tag) => tagInner(structure, tag),
     closeParen(open) {
       let depth = 0;
       for (let i = open; i < structure.length; i++) {

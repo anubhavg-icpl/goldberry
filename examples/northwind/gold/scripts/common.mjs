@@ -46,6 +46,8 @@ export const DEFAULT_SETTINGS = {
     installCommand: null,
     readyPath: "/",
     readyTimeoutMs: 60000,
+    loadTimeoutMs: 60000,
+    loginPath: null,
     settleMs: 500,
     ready: { text: null, selector: null },
   },
@@ -74,6 +76,8 @@ export const DEFAULT_SETTINGS = {
   },
   slop: {
     include: ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"],
+    // linted only when the file renders markup with a React-style createElement(type, props) call
+    includeWithElementCalls: ["**/*.ts", "**/*.mts", "**/*.js", "**/*.mjs"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"],
     tokensFile: null,
     allowEmoji: false,
@@ -478,6 +482,14 @@ export function loadManifest(root) {
     if (item.frozen !== undefined && typeof item.frozen !== "boolean") {
       throw new ConfigError(`manifest ${where}.frozen must be true or false in ${shown}`);
     }
+    // mask: live regions diff ignores (a clock, a counter): CSS selectors or { x, y, width, height } in page pixels
+    if (item.mask !== undefined) {
+      if (!Array.isArray(item.mask)) throw new ConfigError(`manifest ${where}.mask must be an array of CSS selectors or { x, y, width, height } regions in ${shown}`);
+      item.mask.forEach((entry, n) => {
+        const region = isPlainObject(entry) && ["x", "y", "width", "height"].every((k) => Number.isFinite(entry[k]) && entry[k] >= 0) && entry.width > 0 && entry.height > 0;
+        if (!(typeof entry === "string" && entry.trim()) && !region) throw new ConfigError(`manifest ${where}.mask[${n}] must be a CSS selector or { x, y, width, height } (got ${show(entry)}) in ${shown}`);
+      });
+    }
   });
   const endpoints = list("endpoints", (item, where) => {
     need(item, "id", where);
@@ -522,6 +534,7 @@ function deepMerge(base, extra, trail, warnings, file) {
 const NULLABLE_STRINGS = new Set([
   ".app.startCommand",
   ".app.installCommand",
+  ".app.loginPath",
   ".app.ready.text",
   ".app.ready.selector",
   ".capture.themeAttribute",
@@ -567,6 +580,7 @@ function validateSettings(settings, file) {
   walk(settings, DEFAULT_SETTINGS, "");
   const s = settings;
   if (!Number.isInteger(s.attempts.max) || s.attempts.max < 0) throw bad("attempts.max", "an integer >= 0", s.attempts.max);
+  if (!Number.isInteger(s.app.loadTimeoutMs) || s.app.loadTimeoutMs <= 0) throw bad("app.loadTimeoutMs", "a positive integer (milliseconds)", s.app.loadTimeoutMs);
   for (const v of s.capture.viewports) {
     if (!Number.isInteger(v.width) || v.width <= 0) throw bad("capture.viewports.width", "a positive integer", v.width);
     if (!Number.isInteger(v.height) || v.height <= 0) throw bad("capture.viewports.height", "a positive integer", v.height);
@@ -593,6 +607,23 @@ function validateSettings(settings, file) {
     if (value !== null && typeof value !== "string") throw bad(`app.ready.${key}`, "a string or null", value);
   }
   for (const [rule, value] of Object.entries(s.slop.rules)) parseRuleOverride(rule, value, file);
+}
+
+/**
+ * The page-load timeout of the browser scripts (diff capture, a11y): `--load-timeout-ms` (flag) wins over
+ * $GOLDBERRY_LOAD_TIMEOUT_MS, which wins over settings.app.loadTimeoutMs (default 60000). -> { ms, from }.
+ * ab.mjs hands it to agent-browser as AGENT_BROWSER_DEFAULT_TIMEOUT (its own action limit, 25 s by default).
+ */
+export function resolveLoadTimeout(settings, flagValue, env = process.env) {
+  const parse = (value, where) => {
+    const ms = Number(value);
+    if (!/^\d+$/.test(String(value).trim()) || !Number.isInteger(ms) || ms <= 0) throw new ConfigError(`${where} must be a whole number of milliseconds above 0 (got ${show(value)})`);
+    return ms;
+  };
+  if (flagValue !== undefined) return { ms: parse(flagValue, "--load-timeout-ms"), from: "--load-timeout-ms" };
+  if (env.GOLDBERRY_LOAD_TIMEOUT_MS !== undefined && env.GOLDBERRY_LOAD_TIMEOUT_MS !== "") return { ms: parse(env.GOLDBERRY_LOAD_TIMEOUT_MS, "GOLDBERRY_LOAD_TIMEOUT_MS"), from: "GOLDBERRY_LOAD_TIMEOUT_MS" };
+  const ms = settings.app.loadTimeoutMs;
+  return { ms, from: ms === DEFAULT_SETTINGS.app.loadTimeoutMs ? "default" : "settings.app.loadTimeoutMs" };
 }
 
 /**
@@ -1274,3 +1305,59 @@ export const git = {
     return spawnSync("git", ["worktree", "remove", "--force", dir], { cwd: root, encoding: "utf8" }).status === 0;
   },
 };
+
+// ---------------------------------------------------------------------------
+// Visitors (a11y and diff): who sees a page, and the login page
+// ---------------------------------------------------------------------------
+
+/** A login page when settings.app.loginPath is null: a path segment login, log-in, signin or sign-in (an extension such as .html allowed). */
+const LOGIN_PATH = /(?:^|\/)(?:login|log-in|signin|sign-in)(?:\.[a-z0-9]+)?(?:\/|$)/i;
+
+const urlPath = (url) => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+};
+
+/** True when `finalUrl` is the login page and `requested` is not (settings.app.loginPath, else a login path segment). */
+export function isLoginRedirect(requested, finalUrl, loginPath = null) {
+  const isLogin = (url) => {
+    const p = urlPath(url);
+    if (!p) return false;
+    if (loginPath) return p.replace(/\/+$/, "") === String(loginPath).replace(/\/+$/, "");
+    return LOGIN_PATH.test(p);
+  };
+  return Boolean(finalUrl) && isLogin(finalUrl) && !isLogin(requested);
+}
+
+/**
+ * `--roles a,b` -> the chosen visitor ids, or null when the flag is absent (every visitor).
+ * `anonymous` and the manifest role ids are known; anything else is a ConfigError.
+ */
+export function parseRolesFlag(value, roles) {
+  if (value === undefined) return null;
+  const known = ["anonymous", ...roles.map((role) => role.id)];
+  const chosen = String(value).split(",").map((id) => id.trim()).filter(Boolean);
+  const unknown = chosen.find((id) => !known.includes(id));
+  if (unknown || chosen.length === 0) throw new ConfigError(`--roles: unknown role "${unknown ?? ""}" (known: ${known.join(", ")})`);
+  return chosen;
+}
+
+/**
+ * Who sees a page: a page with `roles` only those roles (never signed out), a page without them
+ * `anonymous` and every role in `withState`; `chosen` (parseRolesFlag) keeps only the ids it names
+ * (a role it names that has no state file is `missing` on a public page too).
+ * -> { visitors: id[] with a state file (or anonymous), missing: role ids of the page without one }
+ */
+export function pageVisitors(page, withState, chosen = null) {
+  const wanted = (id) => chosen === null || chosen.includes(id);
+  const authenticated = Array.isArray(page.roles) && page.roles.length > 0;
+  // a public page: signed out and every role with a state file; a role named in --roles is asked for explicitly, so its missing state is reported
+  const candidates = [...new Set((authenticated ? page.roles : ["anonymous", ...withState, ...(chosen ?? [])]).filter(wanted))];
+  return {
+    visitors: candidates.filter((id) => id === "anonymous" || withState.includes(id)),
+    missing: candidates.filter((id) => id !== "anonymous" && !withState.includes(id)),
+  };
+}

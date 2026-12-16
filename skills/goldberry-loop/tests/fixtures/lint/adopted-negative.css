@@ -18,3 +18,5 @@
 input { font-size: 16px; }
 .control { user-select: none; }
 .grow { transition: opacity 0.2s; }
+.lnk { transition: color 150ms, border-radius 150ms; }
+.card { transition: box-shadow 200ms; }

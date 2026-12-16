@@ -8,7 +8,7 @@ Run dir: `gold/runs/<runId>/`. After `diff.mjs` it holds `diff.json`, `capture.j
 {
   "runId": "…", "base": "main",
   "candidate": { "url": "http://localhost:4100" },
-  "baseline": { "url": "http://localhost:4000", "sha": "<commit>" },   // or { "dir": "gold/baselines/x", "savedTo": "…" }
+  "baseline": { "url": "http://localhost:4000", "sha": "<commit>" },   // or { "dir": "gold/baselines/x", "savedTo": "…" }; remote mode: { "remote": true, "dir": "…" | null, "savedTo"? }
   "pages": [ Page ], "endpoints": [ Endpoint ], "perf": [ Perf ], "experiments": [ Experiment ],
   "noiseMask": false, "findings": [ Finding ], "summary": [ "…" ], "parked": [ Finding ], "checks": [ … ],
   "exitCode": 1
@@ -28,6 +28,8 @@ Run dir: `gold/runs/<runId>/`. After `diff.mjs` it holds `diff.json`, `capture.j
 | `frozen` | boolean | Human-approved page; any pixel change fails |
 | `regions` | Region[] | Changed areas, clustered from the pixel mask |
 | `noiseRegions` | Region[] | Regions excluded by `--noise-mask` |
+| `status` `login-redirect` | — | The capture ended on the login page: no screenshot, not compared; listed in top-level `envErrors` (`{ page, visitor, kind, side, url, finalUrl, message, contexts }`, kinds `login-redirect` and `no-auth-state`) |
+| `maskRegions` | Region[] | Regions excluded by the manifest page `mask` (measured in the baseline and the candidate; each has `selector`, null for a fixed region) |
 | `aria` | `{ added: string[], removed: string[], nameLosses: { selector, name }[] }` | Accessibility tree diff |
 | `worst` | `Worst case` | Only with `settings.diff.worstCase`: the page judged after long text and 12-row lists were injected (light theme); absent otherwise |
 

@@ -91,7 +91,7 @@ Every script accepts `--help` (usage with examples) and `--dry-run`; an unknown 
 | `eye.mjs` | `eye: <runId> regions=<reviewed> findings=<n> unreviewed=<n> inconclusive=<n>[ confirmed=<n>][ deltas=<d>]` |
 | `report.mjs` | `report: <runId> karat=<k> errors=<n> warns=<n> parked=<n>` |
 
-`a11y.mjs` is a stage run by `check.mjs`, not user-facing; its summary line is `a11y: <runId> pages=<n> violations=<n> errors=<n> warns=<n>`.
+`a11y.mjs` is a stage run by `check.mjs`, not user-facing; its summary line is `a11y: <runId> pages=<n> violations=<n> errors=<n> warns=<n> unreachable=<n>`. Flags: `--base`, `--experiments`, `--roles <ids>` (visitors to audit as: role ids and `anonymous`), `--load-timeout-ms`, `--dry-run`. A page with `roles` is audited only as those roles; a page without `roles` signed out and as every role with a state file. Env errors are not findings: a page that does not load after 3 attempts (`navigation`), a visit that ends on the login page (`login-redirect`: "redirected to login") and a listed role without its state file (`no-auth-state`) are listed in `envErrors` of `a11y-result.json` and of the a11y entry of `check.json`; the audit goes on with the next visit and the stage exits 2 (exit 1 only when every visit was audited and a violation fails). The stage stops as `a11y.runtime.unreachable` only when its first 3 visits all find the app down and nothing has loaded.
 
 Writes `check.json` with `checks[]`, `findings[]`, `attempts[]` and `experiments[]`.
 
@@ -100,7 +100,7 @@ Checks: `slop` (rule ids under `slop.*`), `openapi` (breaking changes), `trace` 
 ### `diff.mjs`
 
 ```
-node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--experiments <flags|all>]
+node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b] [--baseline DIR] [--save-baseline] [--url URL] [--from-run ID] [--experiments <flags|all>] [--noise-mask] [--load-timeout-ms MS]
 ```
 
 | Flag | Effect |
@@ -110,10 +110,13 @@ node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--page
 | `--only` | `pages`, `api` or both. |
 | `--pages a,b` | Only these page ids from `gold/manifest.json`. |
 | `--baseline DIR` | Use a saved baseline directory instead of building one. |
-| `--save-baseline` | Write the candidate screenshots and API responses as the new baseline. |
+| `--save-baseline` | Write the baseline capture (remote mode: this run's candidate capture) to `gold/baselines/<ref>/`. |
+| `--url URL` | Remote mode: capture the site at `URL` as the candidate. Nothing is started, built or checked out. Needs `--baseline DIR`, or `--save-baseline` to record the first baseline. `settings.app.startCommand` null is remote mode at `app.baseUrl`. |
+| `--roles a,b` | Visitors to capture as (role ids and `anonymous`). A page with `roles` is captured only as those roles; a page without `roles` signed out and as every role with a state file. |
+| `--from-run ID` | With `--save-baseline`: save the candidate capture of the finished run `gold/runs/<ID>/` (`pages/`, `api/`, `capture*.json`) as `gold/baselines/<ref>/`. Captures nothing. |
 | `--experiments` | Diff every variant of the listed flags, or `all`; visual deltas become `exp.delta` review items. |
 
-Writes `diff.json` with `pages[]`, `api[]`, `experiments[]` and `perf[]`. Rule ids: see the [complete list](#rule-ids). `--noise-mask` captures the baseline twice and ignores regions that differ between the two captures.
+Writes `diff.json` with `pages[]`, `api[]`, `experiments[]` and `perf[]`. Rule ids: see the [complete list](#rule-ids). `--noise-mask` captures the baseline twice and ignores regions that differ between the two captures (not in remote mode). A page `mask` in `gold/manifest.json` (CSS selectors or `{ x, y, width, height }` regions) is measured on each capture and its pixels are not compared (`maskRegions` in `diff.json`). Pages that could not be captured are env errors in `envErrors` of `diff.json`, not findings: a role without its state file (`no-auth-state`) and a capture that ends on the login page (`login-redirect`, status `login-redirect`, no screenshot, not compared). The diff then exits 2.
 
 **Performance** (control pass only, never deducts Karat). After a page settles, one eval reads TTFB, FCP, LCP and CLS from the Performance API. Both builds are measured alike: each app is started right before its capture, each capture uses a fresh browser per role, the pages come in the same order and neither side gets a warm-up load. `perf.<metric>-budget` (warn) fires over `settings.perf`. `perf.<metric>-regressed` (warn) needs two things: candidate > baseline x `regressionRatio`, and an absolute delta of more than 100 ms for LCP, FCP and TTFB (0.05 for CLS), because two loads of one build on a quiet machine differ by tens of milliseconds. `perf.cls-interactive-moved` (warn) is a layout shift that moved a control by at least 8 px or with a value of at least 0.01.
 
@@ -195,6 +198,8 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 | Key | Meaning |
 |---|---|
 | `app.baseUrl`, `app.startCommand`, `app.installCommand`, `app.readyPath`, `app.readyTimeoutMs` | How to start and reach the app. With `app.startCommand` set goldberry always starts the app itself (`{port}` becomes `ports.candidate`, or the port `app.baseUrl` names) and refuses a port another process holds; `null` means the server you start yourself at `app.baseUrl` is tested. |
+| `app.loadTimeoutMs` | Page-load timeout of `diff.mjs` and `a11y.mjs` (default 60000 ms); `$GOLDBERRY_LOAD_TIMEOUT_MS` and then `--load-timeout-ms` override it. Sent to agent-browser as `AGENT_BROWSER_DEFAULT_TIMEOUT`. |
+| `app.loginPath` | Path of the sign-in page (default `null`: a final path segment `login`, `log-in`, `signin` or `sign-in`). A visit that ends there is "redirected to login" in `a11y.mjs`. |
 | `app.ready.text`, `app.ready.selector` | Optional: after app.readyPath answers, the served HTML must contain the text and match the selector (#id, .class or tag) within app.readyTimeoutMs, else the diff stops with an environment error naming what never showed. Without them an HTTP answer is enough. |
 | `capture.breakpoints` | Widths whose both sides diff also captures: each width b adds viewports b-1 and b (bp-<width>), as tall as the configured viewport nearest in width. Default []. |
 | `baseline.ref`, `baseline.worktreeDir` | The git ref the baseline is built from and where its worktree lives. |
@@ -209,6 +214,7 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 | `perf` | Budgets: `lcp: 2500`, `cls: 0.1`, `ttfb: 800`, `fcp: 1800`, `regressionRatio: 1.25`. A regression also needs more than 100 ms (0.05 for CLS), see the `diff.mjs` section. |
 | `vision.primary.*`, `vision.second`, `vision.consensus` | The `eye` providers. A gold-file change: propose it, a human applies it. |
 | `slop.include`, `slop.exclude`, `slop.tokensFile`, `slop.allowEmoji` | What the slop gate scans and allows. |
+| `slop.includeWithElementCalls` | Script files (default `**/*.ts`, `**/*.mts`, `**/*.js`, `**/*.mjs`) linted only when they render markup with a React-style `createElement(type, props)` call; `document.createElement` does not count, so non-UI scripts are never linted. `[]` turns it off. |
 | `openapi.candidate`, `openapi.baseline` | The OpenAPI documents compared. |
 | `bombadil.enabled`, `bombadil.args` | The property-based check. |
 | `phase.enabled`, `phase.skillDir`, `phase.baseline`, `phase.paths` | The optional phase scan: where the skill is, the committed baseline, which paths to scan. |

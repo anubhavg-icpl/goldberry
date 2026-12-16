@@ -4,9 +4,23 @@
  *   node gold/scripts/a11y.mjs [--base REF] [--experiments <flags|all>] [--dry-run]
  *
  * For each page x viewport x theme x visitor x state: one agent-browser session
- * per visitor (anonymous, plus every role whose storageState file exists; the
- * state is loaded before the first navigation), open, settle, apply the theme
- * attribute, remove the dismiss selectors, run axe. A violation is one finding
+ * per visitor (the role's storageState is loaded before the first navigation),
+ * open, settle, apply the theme attribute, remove the dismiss selectors, run axe.
+ * Visitors: a page with `roles` is audited only as those roles (never signed
+ * out); a page without `roles` signed out and as every role whose storageState
+ * file exists. `--roles a,b` (ids, `anonymous` included) keeps only those
+ * visitors. A role of a page whose storageState file is missing is not visited:
+ * it is an env error ("no-auth-state").
+ *
+ * Env errors are not findings: a navigation that fails NAV_ATTEMPTS times
+ * ("navigation"), a visit whose final URL is the login page while it asked for
+ * another page ("login-redirect": settings.app.loginPath, else a final path
+ * segment login/log-in/signin/sign-in, with or without an extension) and a missing state file. They are listed
+ * in `envErrors` (top level and on the check), the visit is skipped and the audit
+ * goes on; the check is "error" and the exit code 2 whatever the violations
+ * (which stay findings). Only when the first APP_DOWN_VISITS visits of a run all
+ * fail with an app-down error (refused, unresolved, unreachable) and nothing has
+ * loaded is the stage stopped as `a11y.runtime.unreachable` (the app is down). A violation is one finding
  * `a11y.axe.<ruleId>` per page and first failing target, whatever number of
  * viewports/themes/visitors it fails in (they are listed in `contexts`):
  * critical/serious -> error, moderate -> warn, minor -> info. Fingerprints
@@ -24,16 +38,19 @@
  * `exp.variant-unreachable` (error).
  *
  * Writes a11y-result.json into the run dir (GOLDBERRY_RUN_ID pins it):
- *   { checks: [{ id: "a11y", status, summary, reason?, findings }],
+ *   { checks: [{ id: "a11y", status, summary, reason?, findings, envErrors }],
+ *     envErrors: [{ page, visitor, kind, url, finalUrl, message, attempts, contexts, variant? }],
  *     experiments: [{ flag, variant, checks: [{ id: "a11y", status, summary }], findings }] }
  * The a11y check is "fail" when the control or a variant has a new error
- * finding, "error" when the driver, axe or the app was not reachable.
- * check.mjs runs this file as a child process and merges the result.
- * Exit 0 pass, 1 a new error finding, 2 usage/config/environment.
+ * finding, "error" when the driver, axe or the app was not reachable or a visit
+ * ended in an env error. check.mjs runs this file as a child process and merges the result.
+ * Exit 0 pass, 1 a new error finding (every visit audited), 2 usage/config/environment
+ * (some visits not audited: unreachable, redirected to login, no signed-in state).
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   DEFAULT_SETTINGS,
   EXIT,
@@ -42,13 +59,17 @@ import {
   fail,
   failingAt,
   finding,
+  isLoginRedirect,
   loadManifest,
   log,
   newRunId,
   openRun,
+  pageVisitors,
   parseArgs,
+  parseRolesFlag,
   printFindings,
   resolveExperiments,
+  resolveLoadTimeout,
   writeArtifact,
 } from "./common.mjs";
 import { CONTROL_VARIANT } from "./experiments.mjs";
@@ -65,6 +86,11 @@ const RULE = {
 /** axe impact -> finding severity. */
 const SEVERITY = { critical: "error", serious: "error", moderate: "warn", minor: "info" };
 const NO_AXE_HINT = "npm i -D axe-core";
+/** A navigation that fails is tried this many times in all (backoff 500 ms, 1000 ms) before it is an env error. */
+const NAV_ATTEMPTS = 3;
+const NAV_BACKOFF_MS = 500;
+/** The stage stops as "app down" only when this many first visits of a run all fail with APP_DOWN and nothing loaded. */
+const APP_DOWN_VISITS = 3;
 /** Navigation errors that mean "the app is down", not "this page is broken". */
 const APP_DOWN = /ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_UNREACHABLE|ERR_CONNECTION_TIMED_OUT|ERR_INTERNET_DISCONNECTED/;
 /** Errors of the `a11y` command that mean the vendored axe cannot run here. */
@@ -74,13 +100,15 @@ const KNOWN_FILE = "gold/baselines/a11y-known.json";
 const SPEC = {
   name: "a11y",
   summary:
-    "axe-core audit of every gold/manifest.json page: anonymous + roles with a storage-state file, per viewport, theme and state.\nCritical and serious violations fail the run; moderate are warnings, minor are info.",
+    "axe-core audit of every gold/manifest.json page as each visitor that can see it (a page with roles: only those roles;\nwithout: anonymous + every role with a storage-state file), per viewport, theme and state.\nCritical and serious violations fail the run (exit 1); moderate are warnings, minor are info.\nA page that does not load after 3 attempts, a visit redirected to the login page and a role without a state file\nare env errors: listed apart from the findings, the audit goes on, exit 2.",
   flags: {
     base: { type: "string", meaning: "git ref the change is measured against (recorded in the run)" },
     experiments: { type: "string", meaning: "flag[,flag] or all: also audit every non-control variant and compare it with the control" },
+    roles: { type: "string", meaning: "visitor ids to audit as, comma-separated (manifest role ids and anonymous; default every visitor a page allows)" },
+    "load-timeout-ms": { type: "string", meaning: "page-load timeout in ms (default $GOLDBERRY_LOAD_TIMEOUT_MS, else settings.app.loadTimeoutMs, else 60000)" },
     "dry-run": { type: "bool", meaning: "print the capture plan (binary, axe source, sessions, page URLs) and exit without touching gold/" },
   },
-  examples: ["--base main", "--experiments all --base main", "--experiments new-nav", "--dry-run"],
+  examples: ["--base main", "--experiments all --base main", "--roles admin --base main", "--load-timeout-ms 90000", "--dry-run"],
 };
 
 // ---------------------------------------------------------------------------
@@ -102,8 +130,10 @@ function stateUrl(baseUrl, pagePath, state) {
  * viewports, themes and non-control variants. Roles without an existing
  * storageState file are not visited (warned once).
  */
-function buildPlan(root, manifest, experiments) {
+function buildPlan(root, manifest, experiments, rolesValue) {
   const { settings, roles, pages } = manifest;
+  const known = [ANONYMOUS, ...roles.map((role) => role.id)];
+  const chosen = parseRolesFlag(rolesValue, roles);
   const viewports = settings.capture.viewports;
   if (viewports.length === 0) throw new ConfigError("settings.capture.viewports must list at least one viewport");
   const themeAttribute = settings.capture.themeAttribute;
@@ -115,16 +145,17 @@ function buildPlan(root, manifest, experiments) {
   const withState = new Map();
   for (const role of roles) {
     if (role.storageState && fs.existsSync(path.resolve(root, role.storageState))) withState.set(role.id, role);
-    else log.warn(`role "${role.id}" has no storageState file${role.storageState ? ` at ${role.storageState}` : ""}: its pages are visited signed out only`);
+    else log.warn(`role "${role.id}" has no storageState file${role.storageState ? ` at ${role.storageState}` : ""}: its pages are not audited as "${role.id}" (env error no-auth-state for a page that lists the role)`);
   }
-  const visitors = new Map([[ANONYMOUS, { id: ANONYMOUS, role: null }]]);
+  const visitors = new Map();
   const visits = [];
   for (const page of pages) {
-    const roleIds = page.roles === undefined ? [...withState.keys()] : page.roles.filter((id) => withState.has(id));
-    const visitorIds = [...new Set([ANONYMOUS, ...roleIds])];
+    // a page with roles is an authenticated page: only its roles see it; a page without roles is public
+    const { visitors: visitorIds, missing: missingIds } = pageVisitors(page, [...withState.keys()], chosen);
+    const missing = missingIds.map((id) => ({ id, storageState: roles.find((role) => role.id === id)?.storageState ?? null }));
     for (const id of visitorIds) if (!visitors.has(id)) visitors.set(id, { id, role: withState.get(id) ?? null });
     for (const state of statesOf(page)) {
-      visits.push({ page, state, visitId: visitIdOf(page, state), visitorIds, url: stateUrl(settings.app.baseUrl, page.path, state) });
+      visits.push({ page, state, visitId: visitIdOf(page, state), visitorIds, missing, url: stateUrl(settings.app.baseUrl, page.path, state) });
     }
   }
   const variants = experiments.flatMap((experiment) =>
@@ -132,7 +163,8 @@ function buildPlan(root, manifest, experiments) {
       .filter((variant) => variant !== CONTROL_VARIANT)
       .map((variant) => ({ experiment, variant, label: `${experiment.flag}:${variant}`, suffix: `@${experiment.flag}-${variant}` })),
   );
-  return { viewports, themes, themeAttribute, visitors: [...visitors.values()], visits, variants };
+  const ordered = [...visitors.values()].sort((a, b) => known.indexOf(a.id) - known.indexOf(b.id));
+  return { viewports, themes, themeAttribute, visitors: ordered, visits, variants, loginPath: settings.app.loginPath };
 }
 
 /** `node_modules/axe-core/axe.min.js` of the project, or null when the project did not install axe-core. */
@@ -250,15 +282,37 @@ const PREPARE_JS = `(() => {
 const prepareScript = (themeAttribute, theme, dismiss) =>
   PREPARE_JS.replace("__DISMISS__", JSON.stringify(dismiss ?? [])).replace("__ATTRIBUTE__", JSON.stringify(themeAttribute)).replace("__THEME__", JSON.stringify(theme));
 
-/** Opens, settles and audits one visit. `{ unreachable }` when the page did not load. Throws AppDown when the app does not answer. */
-async function auditVisit(client, { url, visit, context, theme, plan, settleMs, axePath, bucket }) {
-  const nav = await client.open(url);
-  if (nav.error) {
-    if (APP_DOWN.test(nav.error)) throw new AppDown(nav.error);
-    return { unreachable: `page could not be loaded: ${nav.error}` };
+
+/** Opens with up to NAV_ATTEMPTS tries: -> { nav, attempts }; `nav.error` is set when every try failed. */
+async function openWithRetry(client, url) {
+  let nav;
+  for (let attempt = 1; ; attempt += 1) {
+    nav = await client.open(url);
+    if (!nav.error || attempt >= NAV_ATTEMPTS) return { nav, attempts: attempt };
+    await sleep(NAV_BACKOFF_MS * attempt);
   }
+}
+
+/**
+ * Opens, settles and audits one visit. `{ unreachable }` when the page answered 4xx/5xx; `{ envError }` when it never
+ * loaded (after NAV_ATTEMPTS tries) or ended on the login page. Throws AppDown when the first visits of the run all
+ * found the app down (`progress` counts them).
+ */
+async function auditVisit(client, { url, visit, visitor, context, theme, plan, settleMs, axePath, bucket, progress }) {
+  const { nav, attempts } = await openWithRetry(client, url);
+  if (nav.error) {
+    if (!progress.loaded && APP_DOWN.test(nav.error) && ++progress.down >= APP_DOWN_VISITS) throw new AppDown(nav.error);
+    return { envError: { kind: "navigation", url, finalUrl: nav.finalUrl || null, attempts, message: `page could not be loaded after ${attempts} attempt(s): ${oneLine(nav.error)}` } };
+  }
+  progress.loaded = true;
   if (nav.status !== null && nav.status >= 400) return { unreachable: `page responded HTTP ${nav.status}: ${nav.finalUrl}` };
   await client.settle(settleMs);
+  // a client-side redirect happens after the load event: the URL is read again once the page settled
+  const finalUrl = (await client.eval("location.href").catch((error) => (error instanceof BrowserEnvError && error.kind === "script" ? null : Promise.reject(error)))) || nav.finalUrl;
+  if (isLoginRedirect(url, finalUrl, plan.loginPath)) {
+    const fix = visitor.role ? `refresh ${visitor.role.storageState} (sign in again and save the state)` : "audit the page as a role that can see it (manifest page roles), or list it with roles";
+    return { envError: { kind: "login-redirect", url, finalUrl, attempts, message: `redirected to login (${finalUrl}): the ${visitor.id} visitor is not signed in — ${fix}` } };
+  }
   const prepared = await client.eval(prepareScript(plan.themeAttribute, theme, visit.page.dismiss));
   if (prepared?.invalid?.length > 0) throw new ConfigError(`page "${visit.page.id}": dismiss selector "${prepared.invalid[0]}" is not valid`);
   let axe;
@@ -288,9 +342,27 @@ async function auditVisitAgain(client, { setup, ...visit }) {
  * Control first, then every variant, with one session per visitor.
  * -> { control: Map<key, issue>, unreachable: Map<visitId, message>, experiments: [{ flag, variant, label, suffix, issues, unreachable }], visits, axe }
  */
-async function auditAll({ root, settings, binary, plan, axePath }) {
+async function auditAll({ root, settings, binary, plan, axePath, loadTimeoutMs }) {
   const control = new Map();
   const unreachable = new Map();
+  const envErrors = new Map();
+  const progress = { loaded: false, down: 0 };
+  const addEnvError = (entry, context) => {
+    const key = `${entry.variant ?? ""}|${entry.page}|${entry.visitor}|${entry.kind}`;
+    const known = envErrors.get(key);
+    if (known) {
+      if (context && !known.contexts.includes(context)) known.contexts.push(context);
+      return false;
+    }
+    envErrors.set(key, { ...entry, contexts: context ? [context] : [] });
+    return true;
+  };
+  // a role of a page without its storage-state file: never visited, one env error per page and role
+  for (const visit of plan.visits) {
+    for (const role of visit.missing) {
+      addEnvError({ page: visit.visitId, visitor: role.id, kind: "no-auth-state", url: visit.url, finalUrl: null, attempts: 0, message: `no signed-in state: role "${role.id}" has no storageState file${role.storageState ? ` at ${role.storageState}` : ""} — create it (agent-browser state save) before auditing this page` });
+    }
+  }
   const experiments = plan.variants.map((variant) => ({ ...variant, issues: new Map(), unreachable: new Map() }));
   const runs = [
     { label: "control", suffix: "", issues: control, unreachable, urlOf: (visit) => visit.url },
@@ -302,7 +374,7 @@ async function auditAll({ root, settings, binary, plan, axePath }) {
   for (const visitor of plan.visitors) {
     const mine = plan.visits.filter((visit) => visit.visitorIds.includes(visitor.id));
     if (mine.length === 0) continue;
-    const client = await launch({ session: `goldberry-${process.pid}-${++sessionCount}`, cwd: root, binary });
+    const client = await launch({ session: `goldberry-${process.pid}-${++sessionCount}`, cwd: root, binary, loadTimeoutMs });
     try {
       if (visitor.role) await client.cookies.load(visitor.role.storageState);
       for (const run of runs) {
@@ -315,6 +387,8 @@ async function auditAll({ root, settings, binary, plan, axePath }) {
               const outcome = await auditVisitAgain(client, {
                 url: run.urlOf(visit),
                 visit,
+                visitor,
+                progress,
                 context: `${viewport.name}/${theme}/${visitor.id}`,
                 theme,
                 plan,
@@ -332,7 +406,10 @@ async function auditAll({ root, settings, binary, plan, axePath }) {
                 visits += 1;
                 axe ??= { source: outcome.axe.source, axeVersion: outcome.axe.axeVersion };
               }
-              if (outcome.unreachable) {
+              if (outcome.envError) {
+                const context = `${viewport.name}/${theme}/${visitor.id}`;
+                if (addEnvError({ page: visit.visitId, visitor: visitor.id, ...outcome.envError, ...(run.suffix ? { variant: run.label } : {}) }, context)) log.warn(`${visit.visitId} ${context}${run.suffix ? ` (${run.label})` : ""}: ${outcome.envError.message}`);
+              } else if (outcome.unreachable) {
                 run.unreachable.set(visit.visitId, `${run.suffix ? `${run.suffix} ` : ""}${outcome.unreachable}`);
                 log.warn(`${where}: ${outcome.unreachable}`);
               } else if (outcome.violations > 0) log.warn(`${where}: ${outcome.violations} axe rule(s) failed`);
@@ -344,7 +421,7 @@ async function auditAll({ root, settings, binary, plan, axePath }) {
       await client.close();
     }
   }
-  return { control, unreachable, experiments, visits, axe };
+  return { control, unreachable, experiments, visits, axe, envErrors: [...envErrors.values()] };
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +480,7 @@ const axeLabel = (axe) => (axe ? `axe ${axe.axeVersion ?? "unknown"} (${axe.sour
 // ---------------------------------------------------------------------------
 
 /** The capture plan of --dry-run: the binary is looked up but never started. */
-function dryRunLines({ root, settings, binary, plan, axePath, known }) {
+function dryRunLines({ root, settings, binary, plan, axePath, known, load }) {
   let binaryLine;
   try {
     const file = resolveBinary({ binary, cwd: root });
@@ -416,6 +493,7 @@ function dryRunLines({ root, settings, binary, plan, axePath, known }) {
     `binary: ${binaryLine}`,
     `axe: ${axePath ? `project axe-core at ${axePath}` : "agent-browser a11y (vendored axe-core)"}`,
     `known: ${known.size} fingerprint(s) in ${KNOWN_FILE}`,
+    `load timeout: ${load.ms} ms (${load.from})`,
     `viewports: ${plan.viewports.map(viewportLabel).join(", ")}; ${themes}; settle ${settings.app.settleMs}ms`,
     `sessions: ${plan.visitors.map((visitor, n) => `goldberry-${process.pid}-${n + 1} ${visitor.id}${visitor.role ? ` (${visitor.role.storageState})` : ""}`).join("; ")}`,
   ];
@@ -428,6 +506,13 @@ function dryRunLines({ root, settings, binary, plan, axePath, known }) {
         }
       }
     }
+    for (const visit of plan.visits) {
+      for (const role of visit.missing) {
+        for (const viewport of plan.viewports) {
+          for (const theme of plan.themes) lines.push(`  ${visit.visitId} ${role.id} ${viewport.name} ${theme} ${urlOf(visit)} (not audited: role "${role.id}" has no storageState file${role.storageState ? ` at ${role.storageState}` : ""})`);
+        }
+      }
+    }
   };
   list("control", (visit) => visit.url);
   for (const variant of plan.variants) list(`variant ${variant.label}`, (visit) => applyVariant(visit.url, variant.experiment, variant.variant));
@@ -437,14 +522,25 @@ function dryRunLines({ root, settings, binary, plan, axePath, known }) {
 const summaryOf = (visits, violations, unreachableCount, axe) =>
   `${visits} visit(s), ${violations} violation(s)${unreachableCount > 0 ? `, ${unreachableCount} unreachable page(s)` : ""} — ${axeLabel(axe)}`;
 
-const summaryLine = (runId, pages, violations, findings) =>
-  `a11y: ${runId} pages=${pages} violations=${violations} errors=${bySeverity(findings, "error")} warns=${bySeverity(findings, "warn")}`;
+const summaryLine = (runId, pages, violations, findings, unreachable = 0) =>
+  `a11y: ${runId} pages=${pages} violations=${violations} errors=${bySeverity(findings, "error")} warns=${bySeverity(findings, "warn")} unreachable=${unreachable}`;
 
-async function stage({ root, base, experimentsValue, dryRun }) {
+const ENV_KIND_LABEL = { navigation: "page load failure(s)", "login-redirect": "redirected to login", "no-auth-state": "without a signed-in state" };
+/** `<n> visit(s) not audited: <n> page load failure(s), <n> redirected to login, <n> without a signed-in state` */
+function envReason(envErrors) {
+  const counts = Object.keys(ENV_KIND_LABEL).map((kind) => [kind, envErrors.filter((e) => e.kind === kind).length]).filter(([, n]) => n > 0);
+  return `${envErrors.length} visit(s) not audited: ${counts.map(([kind, n]) => `${n} ${ENV_KIND_LABEL[kind]}`).join(", ")} (${envErrors
+    .slice(0, 5)
+    .map((e) => `${e.page} as ${e.visitor}${e.variant ? ` (${e.variant})` : ""}`)
+    .join("; ")}${envErrors.length > 5 ? "; …" : ""})`;
+}
+
+async function stage({ root, base, experimentsValue, loadTimeoutValue, rolesValue, dryRun }) {
   const manifest = loadManifest(root);
   const { settings } = manifest;
+  const load = resolveLoadTimeout(settings, loadTimeoutValue);
   const experiments = resolveExperiments(experimentsValue, manifest.experiments);
-  const plan = buildPlan(root, manifest, experiments);
+  const plan = buildPlan(root, manifest, experiments, rolesValue);
   const known = loadKnown(root);
   // the default binary lets $GOLDBERRY_AGENT_BROWSER (and PATH) decide; a configured one wins
   const binary = settings.browser.binary === DEFAULT_SETTINGS.browser.binary ? undefined : settings.browser.binary;
@@ -453,7 +549,7 @@ async function stage({ root, base, experimentsValue, dryRun }) {
   if (dryRun) {
     const runId = process.env.GOLDBERRY_RUN_ID ?? newRunId();
     log.info("dry run: the plan is listed, nothing is captured and gold/ is not touched");
-    dryRunLines({ root, settings, binary, plan, axePath, known }).forEach(log.info);
+    dryRunLines({ root, settings, binary, plan, axePath, known, load }).forEach(log.info);
     log.runLine(`run ${runId} -> ${path.join(root, "gold", "runs", runId)} (dry run: not created)`);
     const line = summaryLine(runId, 0, 0, []);
     process.stdout.write(`${line}\n`);
@@ -467,9 +563,11 @@ async function stage({ root, base, experimentsValue, dryRun }) {
   let exitCode = EXIT.OK;
   let pages = 0;
   let violations = 0;
+  let envErrors = [];
   try {
-    const audited = await auditAll({ root, settings, binary, plan, axePath });
+    const audited = await auditAll({ root, settings, binary, plan, axePath, loadTimeoutMs: load.ms });
     pages = audited.visits;
+    envErrors = audited.envErrors;
     const controlFindings = [...audited.control.values()].map((issue) => issueFinding(issue, known));
     experimentResults = audited.experiments.map((variant) => {
       const findings = parityFindings(variant, audited.control, audited.unreachable, known);
@@ -495,16 +593,24 @@ async function stage({ root, base, experimentsValue, dryRun }) {
     findings = [...control, ...experimentResults.flatMap((experiment) => experiment.findings)];
     violations = controlFindings.length + experimentResults.flatMap((e) => e.findings).filter((f) => f.rule === "exp.parity-failed").length;
     const failingVariants = experimentResults.filter((e) => e.checks[0].status === "fail").map((e) => `${e.flag}:${e.variant} fails`);
+    // env errors (not audited) win over violations: the audit is incomplete, whatever it found
+    const incomplete = envErrors.length > 0;
     checks = [
       {
         id: "a11y",
-        status: failingAt(findings) ? "fail" : "pass",
-        summary: summaryOf(pages, controlFindings.length, audited.unreachable.size, audited.axe) + (failingVariants.length > 0 ? `; ${failingVariants.join(", ")}` : ""),
+        status: incomplete ? "error" : failingAt(findings) ? "fail" : "pass",
+        summary:
+          summaryOf(pages, controlFindings.length, audited.unreachable.size, audited.axe) +
+          (failingVariants.length > 0 ? `; ${failingVariants.join(", ")}` : "") +
+          (incomplete ? `; ${envReason(envErrors)}` : ""),
+        ...(incomplete ? { reason: envReason(envErrors) } : {}),
         findings: control,
+        envErrors,
       },
     ];
-    if (failingAt(findings)) exitCode = EXIT.FAIL;
-    writeArtifact(runDir, "a11y-result.json", { runId: runDir.runId, axe: audited.axe ?? null, checks, experiments: experimentResults });
+    if (incomplete) exitCode = EXIT.USAGE;
+    else if (failingAt(findings)) exitCode = EXIT.FAIL;
+    writeArtifact(runDir, "a11y-result.json", { runId: runDir.runId, axe: audited.axe ?? null, checks, envErrors, experiments: experimentResults });
   } catch (error) {
     let rule;
     let location;
@@ -529,10 +635,11 @@ async function stage({ root, base, experimentsValue, dryRun }) {
     findings = [finding(rule, location, hint ? `${message} (fix: ${hint})` : message, { page: location, fix: hint })];
     checks = [{ id: "a11y", status: "error", summary: `${rule}: ${oneLine(message)}`, reason: oneLine(message), findings }];
     exitCode = EXIT.USAGE;
-    writeArtifact(runDir, "a11y-result.json", { runId: runDir.runId, axe: null, checks, experiments: [] });
+    writeArtifact(runDir, "a11y-result.json", { runId: runDir.runId, axe: null, checks, envErrors: [], experiments: [] });
   }
   printFindings(findings);
-  const line = summaryLine(runDir.runId, pages, violations, findings);
+  if (envErrors.length > 0) log.warn(`not audited (env errors, not findings): ${envReason(envErrors)}`);
+  const line = summaryLine(runDir.runId, pages, violations, findings, envErrors.length);
   process.stdout.write(`${line}\n`);
   return { exitCode, line };
 }
@@ -547,6 +654,8 @@ async function main(argv = process.argv.slice(2)) {
         root: process.cwd(),
         base: values.base,
         experimentsValue: values.experiments,
+        loadTimeoutValue: values["load-timeout-ms"],
+        rolesValue: values.roles,
         dryRun: values["dry-run"] === true,
       })
     ).exitCode;

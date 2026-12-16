@@ -4,6 +4,8 @@
  * Baseline: either a saved capture dir (--baseline DIR, with pages/ and api/ at
  * its top) or a git worktree of the base ref (created once, installCommand run
  * inside it, the baseline app started from it on ports.baseline for every pass).
+ * Remote mode (diff --url, or app.startCommand null): no worktree and no build; the baseline is a saved
+ * capture dir (or none, when the run only records one with --save-baseline).
  * Candidate: with app.startCommand set, the app goldberry starts itself on
  * ports.candidate for every pass (startApp refuses a port another process holds:
  * a server goldberry did not start is never used); with app.startCommand null, the
@@ -12,7 +14,7 @@
  * Every failure is a DiffEnvError (exit 2). Callers run `cleanup()` in a finally:
  * a failed diff never leaves a worktree or a spawned app behind.
  */
-import { cpSync, existsSync, rmSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -124,9 +126,10 @@ async function runInstall(command, cwd) {
  *   { kind: "running", url: string, stop(): Promise<void> } |
  *   { kind: "spawned", url: string, start(env?): Promise<{pid,url,port,stop()}>, stop(): Promise<void> }>}
  */
-export async function prepareCandidate({ root, settings }) {
-  const url = settings.app.baseUrl;
-  const command = settings.app.startCommand;
+export async function prepareCandidate({ root, settings, url: remoteUrl }) {
+  // remote mode (--url): the site at that URL is the candidate; nothing is started, whatever app.startCommand says
+  const url = remoteUrl ?? settings.app.baseUrl;
+  const command = remoteUrl ? null : settings.app.startCommand;
   let app = null;
   // with a start command goldberry owns the candidate: it is always started (a busy port is startApp's environment error)
   if (command) {
@@ -158,6 +161,24 @@ export async function prepareCandidate({ root, settings }) {
   // app.startCommand is null: the server the user started is waited for and tested as it runs
   await waitUntilReady(joinUrl(url, settings.app.readyPath), settings.app.readyTimeoutMs, settings.app.ready);
   return { kind: "running", url, async stop() {} };
+}
+
+/**
+ * Copies the candidate capture of a run (`gold/runs/<id>/`: pages/, api/ and capture*.json, never the run's other
+ * artifacts) to `<root>/gold/baselines/<ref>/` and returns the target path. A previous baseline of the same ref is
+ * replaced; the run dir must hold a capture (DiffEnvError otherwise).
+ */
+export function saveRunCapture(runDir, root, baseRef) {
+  const captures = existsSync(runDir) ? readdirSync(runDir).filter((name) => /^capture(?:@[^/]+)?\.json$/.test(name)) : [];
+  if (!isCaptureDir(runDir) || !captures.includes("capture.json")) {
+    throw new DiffEnvError(`${runDir} holds no candidate capture (pages/, api/ and capture.json): run diff.mjs into it first`);
+  }
+  const target = path.join(root, "gold", "baselines", sanitizeRef(baseRef));
+  if (path.resolve(target) === path.resolve(runDir)) throw new DiffEnvError(`the baseline ${target} is the run dir itself`);
+  rmSync(target, { recursive: true, force: true });
+  for (const sub of CAPTURE_DIRS) cpSync(path.join(runDir, sub), path.join(target, sub), { recursive: true });
+  for (const file of captures) cpSync(path.join(runDir, file), path.join(target, file));
+  return target;
 }
 
 /**

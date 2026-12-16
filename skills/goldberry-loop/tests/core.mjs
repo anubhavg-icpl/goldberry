@@ -36,6 +36,7 @@ import {
   parseArgs,
   readArtifact,
   resolveExperiments,
+  resolveLoadTimeout,
   usage,
   variantEnvFor,
   walkFiles,
@@ -819,6 +820,136 @@ await test("lint: the negative fixtures produce no finding; parse-error for non-
   assert.equal(lintFile(root, "src/a.stories.tsx", settings, rules).linted, false);
 });
 
+// Regression (UEC run 2026-12-15): a code base written with React.createElement only (no JSX) was invisible to every
+// attribute rule. The props object of a createElement call is read as the attributes of a JSX tag.
+await test("lint: React.createElement calls are read like JSX tags — the positive fixture fires on its lines, the negative fixture fires nothing", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const lint = (file) => lintText(read(`lint/${file}`), file, settings, rules, null, { tailwindMajor: 3 });
+  const expected = {
+    4: ["a11y.user-select-none-body"],
+    5: ["slop.oversized-heading"],
+    6: ["slop.heading-skip"],
+    7: ["a11y.img-alt"],
+    8: ["slop.img-no-dimensions"],
+    9: ["a11y.icon-button-name"],
+    10: ["a11y.positive-tabindex"],
+    11: ["a11y.placeholder-as-label"],
+    12: ["a11y.click-on-div"],
+    13: ["a11y.role-without-keyboard"],
+    14: ["a11y.input-font-under-16"],
+    15: ["slop.icon-hardcoded-color"],
+    16: ["slop.vague-label"],
+  };
+  const actual = lint("create-element-positive.ts").map((f) => `${f.line}:${f.rule}`);
+  assert.deepEqual(actual.sort(), Object.entries(expected).flatMap(([line, ids]) => ids.map((id) => `${line}:${id}`)).sort());
+  assert.deepEqual(lint("create-element-negative.ts"), []);
+});
+
+await test("lint: the same element in JSX and in createElement(...) / React.createElement(...) form gives the same findings", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const ids = (file, text) => lintText(text, file, settings, rules, null, { tailwindMajor: 3 }).map((f) => f.rule).sort();
+  const pairs = [
+    ['<img src="/a.png" width={8} height={8} />', 'createElement("img", { src: "/a.png", width: 8, height: 8 })', ["a11y.img-alt"]],
+    ['<img src="/a.png" alt="A" />', 'React.createElement("img", { src: "/a.png", alt: "A" })', ["slop.img-no-dimensions"]],
+    ['<img src="/a.png" alt="" style={{ width: 8, height: 8 }} />', "createElement('img', { src: '/a.png', alt: '', style: { width: 8, height: 8 } })", []],
+    ['<button type="button"><svg aria-hidden="true"><path d="M0 0" /></svg></button>', 'createElement("button", { type: "button" }, createElement("svg", { "aria-hidden": "true" }, createElement("path", { d: "M0 0" })))', ["a11y.icon-button-name"]],
+    ['<button type="button" aria-label="Close"><svg aria-hidden="true" /></button>', 'createElement("button", { type: "button", "aria-label": "Close" }, createElement("svg", { "aria-hidden": "true" }))', []],
+    ['<button type="button"><svg aria-hidden="true" /> Close</button>', 'createElement("button", { type: "button" }, createElement("svg", { "aria-hidden": "true" }), " Close")', []],
+    ["<div tabIndex={3} />", "createElement('div', { tabIndex: 3 })", ["a11y.positive-tabindex"]],
+    ['<input placeholder="Search" />', 'createElement("input", { placeholder: "Search" })', ["a11y.placeholder-as-label"]],
+    ['<input name="q" placeholder="Search" />', 'createElement("input", { name: "q", placeholder: "Search" })', []],
+    ["<div onClick={go}>x</div>", 'createElement("div", { onClick: go }, "x")', ["a11y.click-on-div"]],
+    ["<div onClick={(e) => e.stopPropagation()}>x</div>", 'createElement("div", { onClick: (e) => e.stopPropagation() }, "x")', []],
+    ['<li role="option" onClick={go}>x</li>', 'createElement("li", { role: "option", onClick: go }, "x")', ["a11y.role-without-keyboard"]],
+    ['<input className={cn("text-sm", wide && "w-full")} />', 'createElement("input", { className: cn("text-sm", wide && "w-full") })', ["a11y.input-font-under-16"]],
+    ['<input type="checkbox" className="text-sm" />', 'createElement("input", { type: "checkbox", className: "text-sm" })', []],
+    ['<h1 className="text-[80px]">Big</h1>', 'createElement("h1", { className: "text-[80px]" }, "Big")', ["slop.oversized-heading"]],
+    ["<a href=\"/docs\">Learn more</a>", 'createElement("a", { href: "/docs" }, "Learn more")', ["slop.vague-label"]],
+    ["<Button>OK</Button>", "createElement(Button, null, 'OK')", ["slop.vague-label"]],
+    ["<UI.Button>Save draft</UI.Button>", "createElement(UI.Button, null, 'Save draft')", []],
+    ['<svg><path stroke="#00ff00" d="M0 0" /></svg>', 'createElement("svg", null, createElement("path", { stroke: "#00ff00", d: "M0 0" }))', ["slop.icon-hardcoded-color"]],
+  ];
+  for (const [jsx, call, rulesExpected] of pairs) {
+    const fromJsx = ids("a.tsx", `export const A = ({ go, cn, wide, Button, UI }) => (\n  <>\n    ${jsx}\n  </>\n);\n`);
+    const fromCall = ids("a.ts", `import React, { createElement, Fragment } from "react";\nexport const A = ({ go, cn, wide, Button, UI }) =>\n  createElement(Fragment, null,\n    ${call},\n  );\n`);
+    assert.deepEqual(fromJsx, rulesExpected, `JSX: ${jsx}`);
+    assert.deepEqual(fromCall, rulesExpected, `createElement: ${call}`);
+  }
+  // heading order is read across sibling calls; a DOM document.createElement is not a React element
+  assert.deepEqual(ids("h.ts", 'createElement("section", null, createElement("h1", null, "A"), createElement("h3", null, "B"));\n'), ["slop.heading-skip"]);
+  assert.deepEqual(ids("d.ts", 'const img = document.createElement("img");\nimg.src = "/a.png";\n'), []);
+});
+
+// Regression (UEC run 2026-12-15): slop.animated-shadow fired on 289 `transition-colors` and on every transition list
+// that named `color`; 99% false positives. It now fires only on a transition or animation that animates box-shadow.
+await test("slop.animated-shadow: only a transition that covers box-shadow on an element whose hover/focus/active state changes its shadow, or a keyframes animation of box-shadow", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings).filter((rule) => rule.id === "slop.animated-shadow");
+  const lines = (file, text) => lintText(text, file, settings, rules, null, { tailwindMajor: 3 }).map((f) => f.line);
+  const flagged = [
+    // Tailwind: an explicit shadow transition, `transition-all` or the bare `transition` (it covers box-shadow), with a state shadow change on the same element
+    ["a.tsx", '<div className="transition-shadow hover:shadow-lg">x</div>\n'],
+    ["a.tsx", '<div className="rounded transition-all duration-150 focus-visible:shadow-md">x</div>\n'],
+    ["a.tsx", '<div className="transition hover:shadow-xl">x</div>\n'],
+    ["a.tsx", '<div className="transition-[box-shadow,transform] group-hover:shadow-md">x</div>\n'],
+    ["a.tsx", '<div\n  className={cn(\n    "transition-shadow",\n    "hover:shadow-lg",\n  )}\n>x</div>\n'],
+    ["a.ts", 'createElement("div", { className: cn("transition-shadow", active && "hover:shadow-lg") }, "x");\n'],
+    // CSS: box-shadow (or all, or no property) in the transition list, and a state rule of the same selector changes box-shadow
+    ["a.css", ".card { transition: box-shadow 200ms; }\n.card:hover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }\n"],
+    ["a.css", ".card { transition: all 150ms ease-out; }\n.card:focus-visible { box-shadow: 0 0 0 2px #000; }\n"],
+    ["a.css", ".card { transition-property: opacity, box-shadow; }\n.card.is-open { box-shadow: none; }\n"],
+    // a keyframes animation of box-shadow always animates it
+    ["a.css", "@keyframes pulse-ring { from { box-shadow: 0 0 0 0 #000; } to { box-shadow: 0 0 0 8px transparent; } }\n.dot { animation: pulse-ring 1s infinite; }\n"],
+  ];
+  for (const [file, text] of flagged) assert.equal(lines(file, text).length, 1, `${file} must flag once: ${text}`);
+  // the line of the finding: the transition (Tailwind: the class; CSS: the declaration; keyframes: the animation)
+  assert.deepEqual(lines("a.tsx", flagged[4][1]), [3]);
+  assert.deepEqual(lines("a.css", flagged[6][1]), [1]);
+  assert.deepEqual(lines("a.css", flagged[9][1]), [2]);
+  const clean = [
+    // the 99%: colour transitions, and shadow transitions on an element whose shadow never changes on a state
+    ["a.tsx", '<a className="text-muted-foreground transition-colors hover:text-foreground">Docs</a>\n'],
+    ["a.tsx", '<div className="shadow-sm transition-colors hover:bg-muted">row</div>\n'],
+    ["a.tsx", '<div className="transition-shadow shadow-md">x</div>\n'],
+    ["a.tsx", '<div className="transition-all hover:bg-muted">x</div>\n'],
+    // a focus ring (ring-*, a box-shadow under the hood) may fade: the shadcn input pattern
+    ["a.tsx", '<input className="transition-[color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50" />\n'],
+    ["a.tsx", '<div className="transition-[border-color,box-shadow] focus-within:ring-2">x</div>\n'],
+    // two elements: the shadow change is on another element than the transition
+    ["a.tsx", '<div className="transition-shadow">\n  <span className="hover:shadow-lg">x</span>\n</div>\n'],
+    ["a.css", ".link { transition: color 150ms, border-radius 150ms; }\n.link:hover { color: red; }\n"],
+    ["a.css", ".card { transition: box-shadow 200ms; }\n.other:hover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }\n"],
+    ["a.css", ".card { transition: opacity 200ms; }\n.card:hover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }\n"],
+    ["a.css", "@keyframes fade { from { opacity: 0; } to { opacity: 1; } }\n.dot { animation: fade 1s; }\n"],
+  ];
+  for (const [file, text] of clean) assert.deepEqual(lines(file, text), [], `${file} must not flag: ${text}`);
+});
+
+// Regression (UEC run 2026-12-15): `outline-none` in one cn() argument and the focus ring in the next argument, on the
+// next line, was reported as "outline-none without a focus style". The whole class expression is read now.
+await test("a11y.outline-none: a focus-visible:ring*/outline*, focus:ring* anywhere in the same cn()/clsx()/classnames() call or className expression is the focus style", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings).filter((rule) => rule.id === "a11y.outline-none");
+  const lines = (file, text) => lintText(text, file, settings, rules).map((f) => f.line);
+  const clean = [
+    ["a.tsx", '<li\n  className={cn(\n    "rounded-md outline-none transition-colors",\n    active && "bg-muted",\n    "focus-visible:ring-2 focus-visible:ring-ring",\n  )}\n/>\n'],
+    ["a.tsx", '<button\n  className={clsx("outline-none",\n    "focus-visible:outline-2 focus-visible:outline-offset-2")}\n/>\n'],
+    ["a.tsx", '<button className={classnames(\n  "focus:outline-none",\n  "focus:ring-2 focus:ring-ring",\n)} />\n'],
+    ["a.tsx", '<input\n  className={`outline-none ${base}\n    focus-visible:ring-1`}\n/>\n'],
+    ["a.ts", 'createElement("li", {\n  tabIndex: 0,\n  className: cn(\n    "outline-none",\n    uncounted ? "" : "cursor-default focus-visible:ring-2 focus-visible:ring-ring",\n  ),\n});\n'],
+  ];
+  for (const [file, text] of clean) assert.deepEqual(lines(file, text), [], `${file} must not flag: ${text}`);
+  const flagged = [
+    // the ring belongs to another element, or there is none
+    ["a.tsx", '<li\n  className={cn(\n    "outline-none",\n    "px-2",\n  )}\n/>\n', [3]],
+    ["a.tsx", '<div className={cn("outline-none")}>\n  <span className="focus-visible:ring-2" />\n</div>\n', [1]],
+    ["a.ts", 'createElement("li", {\n  className: cn(\n    "outline-none",\n    "rounded",\n  ),\n  title: "focus-visible:ring-2",\n});\n', [3]],
+  ];
+  for (const [file, text, expected] of flagged) assert.deepEqual(lines(file, text), expected, `${file} must flag: ${text}`);
+});
+
 await test("lint: QA samples — benign real code fires no error rule (and none of the noisy warn rules); the pinned positives fire on their line", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);
@@ -1416,6 +1547,25 @@ await test("trace: Depends edges (missing id, cycle), Assumes without `checked b
   assert.equal(messages[1].fix, "a human answers the question, then replaces needs-decision with a test or manual: in a gold-only change");
 });
 
+// Regression (UEC run 2026-12-15): dev pages took up to 28 s; agent-browser's own 25 s action limit failed them and nothing in
+// goldberry could raise it. The page-load timeout is a setting: flag > GOLDBERRY_LOAD_TIMEOUT_MS > app.loadTimeoutMs > 60000.
+await test("settings: app.loadTimeoutMs (default 60000), GOLDBERRY_LOAD_TIMEOUT_MS and the --load-timeout-ms flag, in that order of precedence; invalid values are ConfigError", () => {
+  const root = tmpDir();
+  json(root, "gold/manifest.json", { version: 1, settings: {} });
+  const { settings } = quiet(() => loadManifest(root));
+  assert.equal(settings.app.loadTimeoutMs, 60000);
+  assert.deepEqual(resolveLoadTimeout(settings, undefined, {}), { ms: 60000, from: "default" });
+  json(root, "gold/manifest.json", { version: 1, settings: { app: { loadTimeoutMs: 90000 } } });
+  const custom = quiet(() => loadManifest(root)).settings;
+  assert.deepEqual(resolveLoadTimeout(custom, undefined, {}), { ms: 90000, from: "settings.app.loadTimeoutMs" });
+  assert.deepEqual(resolveLoadTimeout(custom, undefined, { GOLDBERRY_LOAD_TIMEOUT_MS: "45000" }), { ms: 45000, from: "GOLDBERRY_LOAD_TIMEOUT_MS" });
+  assert.deepEqual(resolveLoadTimeout(custom, "120000", { GOLDBERRY_LOAD_TIMEOUT_MS: "45000" }), { ms: 120000, from: "--load-timeout-ms" });
+  assert.throws(() => resolveLoadTimeout(custom, "soon", {}), (e) => e.name === "ConfigError" && /--load-timeout-ms must be a whole number of milliseconds/.test(e.message));
+  assert.throws(() => resolveLoadTimeout(custom, undefined, { GOLDBERRY_LOAD_TIMEOUT_MS: "0" }), (e) => e.name === "ConfigError" && /GOLDBERRY_LOAD_TIMEOUT_MS/.test(e.message));
+  json(root, "gold/manifest.json", { version: 1, settings: { app: { loadTimeoutMs: -5 } } });
+  assert.throws(() => quiet(() => loadManifest(root)), (e) => e.name === "ConfigError" && /app\.loadTimeoutMs must be a positive integer/.test(e.message));
+});
+
 await test("settings: slop.rules takes the string and the object form; activeRules/ruleOverrides apply both; invalid objects are ConfigError", () => {
   const root = tmpDir();
   json(root, "gold/manifest.json", {
@@ -1624,6 +1774,42 @@ await test("check.mjs: exit 0 on a clean project; check.json shape; the machine 
   assert.equal(readJson(root, `gold/runs/${runId}/pipeline.json`).status, "open");
 });
 
+// Regression (UEC run 2026-12-15): slop.bounce-easing and slop.slow-ui-animation contradict a project's own DESIGN.md.
+// A slop.rules override with a reason is a project waiver: the slop check lists it as "waived by project: <reason>"
+// with the number of findings it hides (off) or lowers (warn), and each lowered finding says so.
+await test("check.mjs: a slop.rules override with a reason is reported as 'waived by project: <reason>' (off: counted, not reported; lowered: findings carry the waiver)", () => {
+  const manifest = structuredClone(PROJECT_MANIFEST);
+  manifest.settings.slop = {
+    rules: {
+      "slop.bounce-easing": { severity: "off", reason: "DESIGN.md motion: the brand spring overshoots on purpose", by: "Design" },
+      "slop.heading-skip": { severity: "warn", reason: "legacy pages keep their h3 until the 2027 rewrite" },
+      "slop.glow": "off",
+    },
+  };
+  const files = {
+    ...CLEAN_GOLD,
+    "src/Spring.tsx": 'export const Spring = () => <div style={{ transitionTimingFunction: "cubic-bezier(0.68, -0.55, 0.27, 1.55)" }}>x</div>;\n',
+    "src/Legacy.tsx": "export const Legacy = () => (\n  <main>\n    <h1>Invoices</h1>\n    <h3>Overdue</h3>\n  </main>\n);\n",
+  };
+  const root = makeProject({ manifest, files });
+  const r = checkIn(root, ["--only", "slop"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const slop = checkJson(root, runIdOf(r)).checks.find((c) => c.id === "slop");
+  assert.deepEqual(
+    slop.waived.map((w) => [w.rule, w.severity, w.default, w.findings, w.message]),
+    [
+      ["slop.heading-skip", "warn", "error", 1, "waived by project: legacy pages keep their h3 until the 2027 rewrite"],
+      ["slop.bounce-easing", "off", "warn", 1, "waived by project: DESIGN.md motion: the brand spring overshoots on purpose"],
+    ],
+  );
+  assert.match(slop.summary, /2 rule\(s\) waived by project/);
+  assert.deepEqual(slop.findings.map((f) => `${f.rule}:${f.severity}:${f.waived ?? ""}`), ["slop.heading-skip:warn:waived by project: legacy pages keep their h3 until the 2027 rewrite"]);
+  assert.match(r.stderr, /slop\.bounce-easing: waived by project: DESIGN\.md motion: the brand spring overshoots on purpose \(1 finding\(s\) not reported\)/);
+  assert.match(r.stderr, /slop\.heading-skip: waived by project: legacy pages keep their h3 until the 2027 rewrite \(1 finding\(s\) lowered from error to warn\)/);
+  // a bare "off" records no reason: it is not a project waiver (trace.override-without-reason reports it)
+  assert.ok(!slop.waived.some((w) => w.rule === "slop.glow"));
+});
+
 await test("check.mjs: exit 1 with a slop finding, --fail-on warn, --only, --level, usage errors exit 2", () => {
   const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE, "src/Close.tsx": WARN_FILE } });
   const r = checkIn(root, ["--only", "slop"]);
@@ -1799,6 +1985,47 @@ await test("check.mjs: idempotent re-run into the same run dir overwrites check.
   const standaloneReport = reportIn(root, ["--run", "same-run"]);
   assert.equal((standaloneReport.stderr.match(/^run /gm) ?? []).length, 1, "standalone report: the run line exactly once");
   assert.match(standaloneReport.stderr, /already closed the run, redoing/);
+});
+
+// Regression (UEC 2026-12-15): UecWeb writes components with createElement in .ts files, which the default include skipped.
+await test("check.mjs slop, default config: a .ts file with a React createElement call is linted; a .ts/.js file without one (DOM createElement included) is not", () => {
+  const files = {
+    ...CLEAN_GOLD,
+    "src/components/Avatar.ts": 'import { createElement } from "react";\nexport const Avatar = ({ src }: { src: string }) => createElement("img", { src, className: "rounded-full" });\n',
+    "src/lib/theme.ts": 'export const glow = "box-shadow: 0 0 40px rgba(168, 85, 247, 0.9)";\nexport const label = "Click here";\nexport const img = "<img src=x>";\n',
+    "src/lib/dom.js": 'const el = document.createElement("img");\nel.className = "shadow-[0_0_40px_rgba(168,85,247,0.9)]";\nexport default el;\n',
+  };
+  const root = makeProject({ manifest: PROJECT_MANIFEST, files });
+  const r = checkIn(root, ["--only", "slop"]);
+  const slop = checkJson(root, runIdOf(r)).checks.find((c) => c.id === "slop");
+  const byFile = [...new Set(slop.findings.map((f) => f.file))];
+  assert.deepEqual(byFile, ["src/components/Avatar.ts"], JSON.stringify(slop.findings.map((f) => `${f.file}:${f.rule}`)));
+  assert.ok(slop.findings.some((f) => f.rule === "a11y.img-alt"), "the createElement img without alt is found through the default config");
+});
+
+await test("check.mjs: a11y env errors (pages not audited) reach check.json apart from the findings; the check is an environment error (exit 2) even with violations", () => {
+  const stub = `import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(process.cwd(), "gold", "runs", process.env.GOLDBERRY_RUN_ID);
+fs.mkdirSync(dir, { recursive: true });
+const envErrors = [{ page: "login", visitor: "anonymous", kind: "navigation", url: "http://x/login", finalUrl: null, attempts: 3, message: "page could not be loaded after 3 attempt(s): net::ERR_ADDRESS_UNREACHABLE", contexts: ["desktop/light/anonymous"] }];
+fs.writeFileSync(path.join(dir, "a11y-result.json"), JSON.stringify({
+  envErrors,
+  checks: [{ id: "a11y", status: "error", reason: "1 visit(s) not audited: 1 page load failure(s) (login as anonymous)", summary: "2 visit(s), 1 violation(s)", envErrors,
+    findings: [{ rule: "a11y.axe.button-name", severity: "error", page: "dashboard", message: "Buttons must have discernible text (critical)", fix: "add aria-label", impact: "critical" }] }],
+  experiments: [],
+}));
+process.exitCode = 2;
+`;
+  const root = makeProject({ manifest: { ...PROJECT_MANIFEST, settings: { ...PROJECT_MANIFEST.settings, app: { startCommand: null } } } });
+  write(root, "gold/scripts/a11y.mjs", stub);
+  const r = checkIn(root, ["--only", "a11y"]);
+  assert.equal(r.status, EXIT.USAGE, r.stderr);
+  const a11y = checkJson(root, runIdOf(r)).checks.find((c) => c.id === "a11y");
+  assert.equal(a11y.status, "error");
+  assert.match(a11y.reason, /1 visit\(s\) not audited/);
+  assert.deepEqual(a11y.envErrors.map((e) => `${e.page}|${e.kind}|${e.attempts}`), ["login|navigation|3"]);
+  assert.deepEqual(a11y.findings.map((f) => f.rule), ["a11y.axe.button-name"], "the violation is still a finding");
 });
 
 await test("check.mjs: the a11y stage runs as a child with GOLDBERRY_RUN_ID and its result is merged (findings, experiments, argv)", () => {

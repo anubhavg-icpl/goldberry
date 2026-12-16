@@ -58,7 +58,7 @@ agent-browser close; agent-browser close --all
 - `snapshot` output: `- button "Save" [ref=e3]`, and a button with no accessible name is `- button [ref=e9] hint="id:icon-only"`. Every unnamed control in a snapshot is an accessibility finding (name-role-value), not a reason to use a test id.
 - `errors` lists uncaught exceptions and unhandled rejections; `console` lists `[log]`, `[error]`, `[warning]` lines. Failed resource loads are only in `network requests --json` (entries with `status >= 400` or no `status`).
 - `eval`: no top-level `await` (wrap in an async IIFE); top-level `const` persists across evals in the same document; a script error exits 1.
-- No command may take longer than 30 seconds. Split long waits. A timed-out `open` may still complete later.
+- agent-browser gives up on an action after `AGENT_BROWSER_DEFAULT_TIMEOUT` ms (25000 when unset). goldberry's scripts set it to `app.loadTimeoutMs` (default 60000; `GOLDBERRY_LOAD_TIMEOUT_MS` or `--load-timeout-ms` override it). By hand, export it for slow pages. Split long waits. A timed-out `open` may still complete later.
 - Running as root with the system Chrome needs `--args "--no-sandbox"`; the installed Chrome for Testing runs as root without it.
 - Text-mode errors go to stderr; `--json` puts everything on one stdout line with exit 1 on failure. Capture both.
 - `--init-script <path>` runs before page scripts in every frame; a missing file is silently ignored.

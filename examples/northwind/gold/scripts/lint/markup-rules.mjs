@@ -18,7 +18,7 @@ const QUOTED_ROLE = /["'`](button|tab|menuitem|menuitemcheckbox|menuitemradio|op
 const HANDLER_ATTRS = ["onClick", "onclick", ":onClick", "@click", "v-on:click", "on:click", "(click)"];
 const roleOf = (attrs) => (attrValue(attrs, "role") ?? "").trim().replace(/^["'`]|["'`]$/g, "");
 const handlerOf = (attrs) => HANDLER_ATTRS.map((name) => attrValue(attrs, name)).find((value) => value !== undefined);
-const nameOf = (ctx, tag) => ctx.structure.slice(tag.start + 1).match(/^\w+/)?.[0] ?? "";
+const nameOf = (ctx, tag) => tag.name ?? ctx.structure.slice(tag.start + 1).match(/^\w+/)?.[0] ?? "";
 
 export const clickOnDiv = {
   id: "a11y.click-on-div",
@@ -81,7 +81,7 @@ export const userSelectNoneBody = {
   scan(ctx) {
     for (const tag of [...ctx.tags("body"), ...ctx.tags("main")]) {
       const at = tag.attrs.search(/(?<![\w-])select-none(?![\w-])/);
-      if (at !== -1) ctx.emit(tag.line + tag.attrs.slice(0, at).split("\n").length - 1, `select-none on <${nameOf(ctx, tag)}>`);
+      if (at !== -1) ctx.emit(tag.call ? tag.line : tag.line + tag.attrs.slice(0, at).split("\n").length - 1, `select-none on <${nameOf(ctx, tag)}>`);
     }
     for (const block of ctx.blocks()) {
       const whole = block.selector.split(",").map((part) => part.trim()).filter(Boolean);
@@ -141,10 +141,11 @@ export const iconHardcodedColor = {
   fix: "use fill/stroke=\"currentColor\" (or a colour token) so the icon inherits the text colour",
   scan(ctx) {
     for (const tag of ctx.tags("svg")) {
-      const close = ctx.structure.indexOf("</svg>", tag.end);
-      const body = ctx.code.slice(tag.start, close === -1 ? tag.end : close);
+      // a createElement("svg", …) call: its own props and its children, rendered as markup
+      const close = tag.call ? -1 : ctx.structure.indexOf("</svg>", tag.end);
+      const body = tag.call ? `<svg ${tag.attrs}>${tag.inner}` : ctx.code.slice(tag.start, close === -1 ? tag.end : close);
       const colors = [...body.matchAll(SVG_COLOR)];
-      if (colors.length > 0) ctx.emit(ctx.lineOf(tag.start + colors[0].index), `hard-coded icon colour (${[...new Set(colors.map((m) => m[2] ?? m[4]))].slice(0, 2).join(", ")})`);
+      if (colors.length > 0) ctx.emit(tag.call ? tag.line : ctx.lineOf(tag.start + colors[0].index), `hard-coded icon colour (${[...new Set(colors.map((m) => m[2] ?? m[4]))].slice(0, 2).join(", ")})`);
     }
   },
 };
