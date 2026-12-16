@@ -397,6 +397,17 @@ function propsAsAttrs(structure, code, [a, b]) {
  * written as JSX attributes; `inner` is the children written as markup (a string child is text, a nested call a
  * tag, anything else `{…}`), so the rules that read a tag's content read it the same way.
  */
+/**
+ * True when a script file renders markup through a React-style `createElement(type, props, ...)` call
+ * (`document.createElement` is a DOM call and does not count). check.mjs lints a file of
+ * settings.slop.includeWithElementCalls (plain .ts/.js) only when this is true.
+ */
+export function hasElementCalls(text) {
+  if (!text.includes("createElement")) return false;
+  const { code, structure } = views(text, "ts");
+  return findElementCalls(structure, code, () => 0).length > 0;
+}
+
 export function findElementCalls(structure, code, lineOf) {
   const calls = new Map();
   for (const m of structure.matchAll(CREATE_ELEMENT)) {

@@ -54,7 +54,7 @@ import { changedLines } from "./lint/changed-lines.mjs";
 import { scanFixer } from "./lint/fixer.mjs";
 import { removedSignals } from "./lint/removed.mjs";
 import { findMovementIn, hasReducedMotionGuard } from "./lint/motion-rules.mjs";
-import { braceBlocks, lineIndexer, views, tailwindMajor } from "./lint/util.mjs";
+import { braceBlocks, hasElementCalls, lineIndexer, views, tailwindMajor } from "./lint/util.mjs";
 import { runOpenApi } from "./openapi-diff.mjs";
 import { runTrace } from "./trace.mjs";
 import { devexTouched, runGuard } from "./guard.mjs";
@@ -88,12 +88,19 @@ const isFile = (root, rel) => fs.statSync(path.join(root, rel)).isFile();
 /** The slop check: the lint rules over the UI files (changed files only with --base; findings at base are isNew:false). */
 function runSlop({ root, settings, base, failOn, rules }) {
   const id = "slop";
-  const { include, exclude } = settings.slop;
+  const { include, exclude, includeWithElementCalls: withCalls = [] } = settings.slop;
+  // plain script files (.ts, .js) are UI only when they render markup with createElement: the others are never linted
+  const rendersMarkup = (file) => hasElementCalls(fs.readFileSync(path.join(root, file), "utf8"));
+  const picked = (file) => include.some((g) => matchesGlob(file, g)) || (withCalls.some((g) => matchesGlob(file, g)) && rendersMarkup(file));
   let files;
   if (base) {
     if (!git.isRepo(root)) return { id, status: "skipped", summary: "skipped — not a git repository: --base cannot select the changed files", reason: "not a git repository", findings: [] };
-    files = git.changedFiles(root, base).filter((file) => fs.existsSync(path.join(root, file)) && isFile(root, file) && include.some((g) => matchesGlob(file, g)) && !exclude.some((g) => matchesGlob(file, g)));
-  } else files = walkFiles(root, include, exclude);
+    files = git.changedFiles(root, base).filter((file) => fs.existsSync(path.join(root, file)) && isFile(root, file) && !exclude.some((g) => matchesGlob(file, g)) && picked(file));
+  } else {
+    const listed = new Set(walkFiles(root, include, exclude));
+    const scripts = withCalls.length > 0 ? walkFiles(root, withCalls, exclude).filter((file) => !listed.has(file) && rendersMarkup(file)) : [];
+    files = [...listed, ...scripts].sort();
+  }
 
   const tokens = settings.slop.tokensFile ? loadTokens(root, settings.slop.tokensFile) : null;
   const env = { tailwindMajor: tailwindMajor(root) };

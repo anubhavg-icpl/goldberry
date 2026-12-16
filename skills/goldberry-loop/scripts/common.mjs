@@ -76,6 +76,8 @@ export const DEFAULT_SETTINGS = {
   },
   slop: {
     include: ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"],
+    // linted only when the file renders markup with a React-style createElement(type, props) call
+    includeWithElementCalls: ["**/*.ts", "**/*.mts", "**/*.js", "**/*.mjs"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"],
     tokensFile: null,
     allowEmoji: false,

@@ -213,6 +213,7 @@ Settings live under `"settings"` in the manifest. The full annotated file is in 
 | `perf` | Budgets: `lcp: 2500`, `cls: 0.1`, `ttfb: 800`, `fcp: 1800`, `regressionRatio: 1.25`. A regression also needs more than 100 ms (0.05 for CLS), see the `diff.mjs` section. |
 | `vision.primary.*`, `vision.second`, `vision.consensus` | The `eye` providers. A gold-file change: propose it, a human applies it. |
 | `slop.include`, `slop.exclude`, `slop.tokensFile`, `slop.allowEmoji` | What the slop gate scans and allows. |
+| `slop.includeWithElementCalls` | Script files (default `**/*.ts`, `**/*.mts`, `**/*.js`, `**/*.mjs`) linted only when they render markup with a React-style `createElement(type, props)` call; `document.createElement` does not count, so non-UI scripts are never linted. `[]` turns it off. |
 | `openapi.candidate`, `openapi.baseline` | The OpenAPI documents compared. |
 | `bombadil.enabled`, `bombadil.args` | The property-based check. |
 | `phase.enabled`, `phase.skillDir`, `phase.baseline`, `phase.paths` | The optional phase scan: where the skill is, the committed baseline, which paths to scan. |

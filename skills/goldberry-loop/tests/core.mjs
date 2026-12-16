@@ -1987,6 +1987,22 @@ await test("check.mjs: idempotent re-run into the same run dir overwrites check.
   assert.match(standaloneReport.stderr, /already closed the run, redoing/);
 });
 
+// Regression (UEC 2026-12-15): UecWeb writes components with createElement in .ts files, which the default include skipped.
+await test("check.mjs slop, default config: a .ts file with a React createElement call is linted; a .ts/.js file without one (DOM createElement included) is not", () => {
+  const files = {
+    ...CLEAN_GOLD,
+    "src/components/Avatar.ts": 'import { createElement } from "react";\nexport const Avatar = ({ src }: { src: string }) => createElement("img", { src, className: "rounded-full" });\n',
+    "src/lib/theme.ts": 'export const glow = "box-shadow: 0 0 40px rgba(168, 85, 247, 0.9)";\nexport const label = "Click here";\nexport const img = "<img src=x>";\n',
+    "src/lib/dom.js": 'const el = document.createElement("img");\nel.className = "shadow-[0_0_40px_rgba(168,85,247,0.9)]";\nexport default el;\n',
+  };
+  const root = makeProject({ manifest: PROJECT_MANIFEST, files });
+  const r = checkIn(root, ["--only", "slop"]);
+  const slop = checkJson(root, runIdOf(r)).checks.find((c) => c.id === "slop");
+  const byFile = [...new Set(slop.findings.map((f) => f.file))];
+  assert.deepEqual(byFile, ["src/components/Avatar.ts"], JSON.stringify(slop.findings.map((f) => `${f.file}:${f.rule}`)));
+  assert.ok(slop.findings.some((f) => f.rule === "a11y.img-alt"), "the createElement img without alt is found through the default config");
+});
+
 await test("check.mjs: a11y env errors (pages not audited) reach check.json apart from the findings; the check is an environment error (exit 2) even with violations", () => {
   const stub = `import fs from "node:fs";
 import path from "node:path";
