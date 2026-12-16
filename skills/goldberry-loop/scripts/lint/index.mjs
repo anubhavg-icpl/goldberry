@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ConfigError, parseRuleOverride, severityRank } from "../common.mjs";
-import { braceBlocks, findTags, inRegexLiteral, lineIndexer, tagEnd, uiTextSpans, views } from "./util.mjs";
+import { braceBlocks, findElementCalls, findTags, inRegexLiteral, lineIndexer, tagEnd, tagInner, uiTextSpans, views } from "./util.mjs";
 import { defaultGradient, gradientText } from "./gradients.mjs";
 import { glassmorphism, glow } from "./effects.mjs";
 import { genericHeading, loremIpsum, placeholderName, vagueError } from "./copy.mjs";
@@ -181,6 +181,7 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
   const rawLines = text.split("\n");
   let blocks = null;
   let uiText = null;
+  let calls = null;
   const findings = [];
   const ctx = {
     kind,
@@ -201,7 +202,17 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
     uiText() {
       return (uiText ??= uiTextSpans(code));
     },
-    tags: (name) => findTags(structure, code, name, lineOf),
+    /** Opening tags named `name` (a regex source) in document order: JSX/HTML tags and, in markup files, `createElement(name, props, …)` calls. */
+    tags(name) {
+      const tags = findTags(structure, code, name, lineOf);
+      if (kind === "css") return tags;
+      calls ??= findElementCalls(structure, code, lineOf);
+      const named = new RegExp(`^(?:${name})$`);
+      const fromCalls = calls.filter((call) => named.test(call.name));
+      return fromCalls.length === 0 ? tags : [...tags, ...fromCalls].sort((a, b) => a.start - b.start);
+    },
+    /** The content of a tag up to its closing tag (null when it never closes); a createElement call gives its rendered children. */
+    tagInner: (tag) => tagInner(structure, tag),
     closeParen(open) {
       let depth = 0;
       for (let i = open; i < structure.length; i++) {

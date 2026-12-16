@@ -819,6 +819,68 @@ await test("lint: the negative fixtures produce no finding; parse-error for non-
   assert.equal(lintFile(root, "src/a.stories.tsx", settings, rules).linted, false);
 });
 
+// Regression (UEC run 2026-12-15): a code base written with React.createElement only (no JSX) was invisible to every
+// attribute rule. The props object of a createElement call is read as the attributes of a JSX tag.
+await test("lint: React.createElement calls are read like JSX tags — the positive fixture fires on its lines, the negative fixture fires nothing", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const lint = (file) => lintText(read(`lint/${file}`), file, settings, rules, null, { tailwindMajor: 3 });
+  const expected = {
+    4: ["a11y.user-select-none-body"],
+    5: ["slop.oversized-heading"],
+    6: ["slop.heading-skip"],
+    7: ["a11y.img-alt"],
+    8: ["slop.img-no-dimensions"],
+    9: ["a11y.icon-button-name"],
+    10: ["a11y.positive-tabindex"],
+    11: ["a11y.placeholder-as-label"],
+    12: ["a11y.click-on-div"],
+    13: ["a11y.role-without-keyboard"],
+    14: ["a11y.input-font-under-16"],
+    15: ["slop.icon-hardcoded-color"],
+    16: ["slop.vague-label"],
+  };
+  const actual = lint("create-element-positive.ts").map((f) => `${f.line}:${f.rule}`);
+  assert.deepEqual(actual.sort(), Object.entries(expected).flatMap(([line, ids]) => ids.map((id) => `${line}:${id}`)).sort());
+  assert.deepEqual(lint("create-element-negative.ts"), []);
+});
+
+await test("lint: the same element in JSX and in createElement(...) / React.createElement(...) form gives the same findings", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings);
+  const ids = (file, text) => lintText(text, file, settings, rules, null, { tailwindMajor: 3 }).map((f) => f.rule).sort();
+  const pairs = [
+    ['<img src="/a.png" width={8} height={8} />', 'createElement("img", { src: "/a.png", width: 8, height: 8 })', ["a11y.img-alt"]],
+    ['<img src="/a.png" alt="A" />', 'React.createElement("img", { src: "/a.png", alt: "A" })', ["slop.img-no-dimensions"]],
+    ['<img src="/a.png" alt="" style={{ width: 8, height: 8 }} />', "createElement('img', { src: '/a.png', alt: '', style: { width: 8, height: 8 } })", []],
+    ['<button type="button"><svg aria-hidden="true"><path d="M0 0" /></svg></button>', 'createElement("button", { type: "button" }, createElement("svg", { "aria-hidden": "true" }, createElement("path", { d: "M0 0" })))', ["a11y.icon-button-name"]],
+    ['<button type="button" aria-label="Close"><svg aria-hidden="true" /></button>', 'createElement("button", { type: "button", "aria-label": "Close" }, createElement("svg", { "aria-hidden": "true" }))', []],
+    ['<button type="button"><svg aria-hidden="true" /> Close</button>', 'createElement("button", { type: "button" }, createElement("svg", { "aria-hidden": "true" }), " Close")', []],
+    ["<div tabIndex={3} />", "createElement('div', { tabIndex: 3 })", ["a11y.positive-tabindex"]],
+    ['<input placeholder="Search" />', 'createElement("input", { placeholder: "Search" })', ["a11y.placeholder-as-label"]],
+    ['<input name="q" placeholder="Search" />', 'createElement("input", { name: "q", placeholder: "Search" })', []],
+    ["<div onClick={go}>x</div>", 'createElement("div", { onClick: go }, "x")', ["a11y.click-on-div"]],
+    ["<div onClick={(e) => e.stopPropagation()}>x</div>", 'createElement("div", { onClick: (e) => e.stopPropagation() }, "x")', []],
+    ['<li role="option" onClick={go}>x</li>', 'createElement("li", { role: "option", onClick: go }, "x")', ["a11y.role-without-keyboard"]],
+    ['<input className={cn("text-sm", wide && "w-full")} />', 'createElement("input", { className: cn("text-sm", wide && "w-full") })', ["a11y.input-font-under-16"]],
+    ['<input type="checkbox" className="text-sm" />', 'createElement("input", { type: "checkbox", className: "text-sm" })', []],
+    ['<h1 className="text-[80px]">Big</h1>', 'createElement("h1", { className: "text-[80px]" }, "Big")', ["slop.oversized-heading"]],
+    ["<a href=\"/docs\">Learn more</a>", 'createElement("a", { href: "/docs" }, "Learn more")', ["slop.vague-label"]],
+    ["<Button>OK</Button>", "createElement(Button, null, 'OK')", ["slop.vague-label"]],
+    ["<UI.Button>Save draft</UI.Button>", "createElement(UI.Button, null, 'Save draft')", []],
+    ['<svg><path stroke="#00ff00" d="M0 0" /></svg>', 'createElement("svg", null, createElement("path", { stroke: "#00ff00", d: "M0 0" }))', ["slop.icon-hardcoded-color"]],
+  ];
+  for (const [jsx, call, rulesExpected] of pairs) {
+    const fromJsx = ids("a.tsx", `export const A = ({ go, cn, wide, Button, UI }) => (\n  <>\n    ${jsx}\n  </>\n);\n`);
+    const fromCall = ids("a.ts", `import React, { createElement, Fragment } from "react";\nexport const A = ({ go, cn, wide, Button, UI }) =>\n  createElement(Fragment, null,\n    ${call},\n  );\n`);
+    assert.deepEqual(fromJsx, rulesExpected, `JSX: ${jsx}`);
+    assert.deepEqual(fromCall, rulesExpected, `createElement: ${call}`);
+  }
+  // heading order is read across sibling calls; a DOM document.createElement is not a React element
+  assert.deepEqual(ids("h.ts", 'createElement("section", null, createElement("h1", null, "A"), createElement("h3", null, "B"));\n'), ["slop.heading-skip"]);
+  assert.deepEqual(ids("d.ts", 'const img = document.createElement("img");\nimg.src = "/a.png";\n'), []);
+});
+
 await test("lint: QA samples — benign real code fires no error rule (and none of the noisy warn rules); the pinned positives fire on their line", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);

@@ -11,10 +11,11 @@ export const headingSkip = {
   fix: "use the next heading level in order (h1 → h2 → h3); style the size with classes",
   scan(ctx) {
     let last = null;
-    for (const m of ctx.structure.matchAll(/<h([1-6])(?=[\s/>])/g)) {
-      const level = Number(m[1]);
+    // JSX/HTML headings and createElement("h3", …) calls, in document order
+    for (const tag of ctx.tags("h[1-6]")) {
+      const level = Number(tag.name.slice(1));
       if (last !== null && level > last + 1 && level >= 3) {
-        ctx.emit(ctx.lineOf(m.index), `heading skip (h${last} → h${level})`);
+        ctx.emit(tag.line, `heading skip (h${last} → h${level})`);
       }
       last = level;
     }
@@ -44,9 +45,8 @@ export const iconButtonName = {
   scan(ctx) {
     for (const tag of ctx.tags("button")) {
       if (tag.selfClosing || NAME_ATTRS.some((name) => hasAttr(tag.attrs, name))) continue;
-      const close = ctx.structure.indexOf("</button>", tag.end);
-      if (close === -1) continue;
-      const content = ctx.structure.slice(tag.end + 1, close);
+      const content = ctx.tagInner(tag);
+      if (content === null) continue;
       if (!ICON.test(content) || /sr-only|visually-hidden/.test(content)) continue;
       // svg elements are opaque (a <title> inside names them); <i> is unwrapped so its text counts as the label.
       const text = content
@@ -66,9 +66,14 @@ export const positiveTabindex = {
   severity: "error",
   fix: "remove tabIndex (or use tabIndex={0}) so the DOM order decides",
   scan(ctx) {
-    for (const m of ctx.structure.matchAll(TABINDEX)) {
-      const value = (m[1] ?? m[2] ?? m[3] ?? "").trim();
-      if (/^\+?\d+$/.test(value) && Number(value) > 0) ctx.emit(ctx.lineOf(m.index), `positive tabIndex (${value})`);
+    const report = (raw, line) => {
+      const value = raw.trim();
+      if (/^\+?\d+$/.test(value) && Number(value) > 0) ctx.emit(line, `positive tabIndex (${value})`);
+    };
+    for (const m of ctx.structure.matchAll(TABINDEX)) report(m[1] ?? m[2] ?? m[3] ?? "", ctx.lineOf(m.index));
+    // createElement("div", { tabIndex: 2 }): the props object read as attributes
+    for (const tag of ctx.tags("[\\w.:-]+").filter((t) => t.call)) {
+      for (const m of tag.attrs.matchAll(TABINDEX)) report(m[1] ?? m[2] ?? m[3] ?? "", tag.line);
     }
   },
 };
@@ -103,7 +108,8 @@ export const outlineNone = {
 };
 
 const LABEL_ATTRS = ["aria-label", "aria-labelledby", "name"];
-const LABELLED_BY = /\b(?:htmlFor|for)\s*=\s*["']([^"']+)["']/g;
+// `htmlFor="q"` in JSX/HTML, `htmlFor: "q"` in a createElement props object
+const LABELLED_BY = /\b(?:htmlFor|for)\s*[=:]\s*["']([^"']+)["']/g;
 
 export const placeholderAsLabel = {
   id: "a11y.placeholder-as-label",

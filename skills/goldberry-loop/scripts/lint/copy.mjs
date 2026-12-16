@@ -134,7 +134,6 @@ export const buzzword = {
 const VAGUE_LABEL = /^(?:(?:click here|here|learn more|read more)(?:\s+to\s+\w+)?|ok|yes|no|more|details|continue)$/i;
 /** Native `a`/`button`, or a component whose name ends in button/link/action (`<Button>`, `<IconButton>`, `<NavLink>`). */
 const isLabelTag = (name) => /^(?:a|button)$/.test(name) || /(?:button|link|action)$/i.test(name);
-const labelTags = (ctx) => [...new Set([...ctx.structure.matchAll(/<([A-Za-z][\w.]*)/g)].map((m) => m[1]))].filter(isLabelTag);
 /** The visible text between a tag and its close: expressions and nested tags dropped, `&nbsp;` read as a space, a trailing arrow or period dropped. */
 const labeltext = (text) =>
   text
@@ -151,13 +150,11 @@ export const vagueLabel = {
   fix: 'name the destination or the action: "Read the billing docs", "Save draft", "Delete project"',
   scan(ctx) {
     if (ctx.kind === "css") return;
-    for (const name of labelTags(ctx)) {
-      for (const tag of ctx.tags(escapeRegExp(name))) {
-        if (tag.selfClosing) continue;
-        const close = ctx.structure.indexOf(`</${name}>`, tag.end);
-        const text = labeltext(ctx.structure.slice(tag.end + 1, close === -1 ? tag.end : close));
-        if (VAGUE_LABEL.test(text)) ctx.emit(tag.line, `vague label "${text}"`);
-      }
+    // JSX/HTML tags and createElement(Button, …) calls alike
+    for (const tag of ctx.tags("[A-Za-z][\\w.]*").filter((t) => isLabelTag(t.name))) {
+      if (tag.selfClosing) continue;
+      const text = labeltext(ctx.tagInner(tag) ?? "");
+      if (VAGUE_LABEL.test(text)) ctx.emit(tag.line, `vague label "${text}"`);
     }
   },
 };
