@@ -295,7 +295,7 @@ export function tagEnd(structure, start, { escapes = true } = {}) {
 }
 
 /**
- * Opening tags `<name …>` in the file: [{ attrs, start, end, line, selfClosing }]
+ * Opening tags `<name …>` in the file: [{ name, attrs, start, end, line, selfClosing }]
  * (`attrs` is taken from `code`, so attribute values are intact; `end` is the closing `>`).
  */
 export function findTags(structure, code, tagName, lineOf) {
@@ -306,9 +306,182 @@ export function findTags(structure, code, tagName, lineOf) {
     const end = tagEnd(structure, start);
     if (end === -1) continue;
     const attrs = code.slice(start, end);
-    out.push({ attrs, start: m.index, end, line: lineOf(m.index), selfClosing: /\/\s*$/.test(attrs) });
+    out.push({ name: structure.slice(m.index + 1, start), attrs, start: m.index, end, line: lineOf(m.index), selfClosing: /\/\s*$/.test(attrs) });
   }
   return out;
+}
+
+// --- React.createElement calls -----------------------------------------------------------------
+
+/** `createElement(` and `React.createElement(` (any receiver but a DOM `document`/`ownerDocument`). */
+const CREATE_ELEMENT = /(?<![\w$])(?:([\w$]+)\s*\.\s*)?createElement\s*\(/g;
+const DOM_RECEIVER = /^(?:document|ownerDocument|doc)$/;
+const CLOSERS = { "(": ")", "[": "]", "{": "}" };
+
+/**
+ * Top-level comma-separated parts of structure[from, to): [[start, end)] (strings and comments are blank in
+ * `structure`, so a comma or a bracket inside them never counts).
+ */
+function topLevelParts(structure, from, to) {
+  const parts = [];
+  const stack = [];
+  let start = from;
+  for (let i = from; i < to; i++) {
+    const ch = structure[i];
+    if (CLOSERS[ch]) stack.push(CLOSERS[ch]);
+    else if (ch === stack[stack.length - 1]) stack.pop();
+    else if (ch === "," && stack.length === 0) {
+      parts.push([start, i]);
+      start = i + 1;
+    }
+  }
+  parts.push([start, to]);
+  return parts.filter(([a, b]) => structure.slice(a, b).trim() !== "");
+}
+
+/** Index of the bracket closing the one at `open`, or -1. */
+function closingBracket(structure, open) {
+  const stack = [];
+  for (let i = open; i < structure.length; i++) {
+    const ch = structure[i];
+    if (CLOSERS[ch]) stack.push(CLOSERS[ch]);
+    else if (ch === stack[stack.length - 1]) {
+      stack.pop();
+      if (stack.length === 0) return i;
+    } else if (ch === ")" || ch === "]" || ch === "}") return -1;
+  }
+  return -1;
+}
+
+const trimRange = (text, [a, b]) => {
+  while (a < b && /\s/.test(text[a])) a++;
+  while (b > a && /\s/.test(text[b - 1])) b--;
+  return [a, b];
+};
+const STRING_LITERAL = /^(["'`])([\s\S]*)\1$/;
+
+/** A props object literal as JSX attribute text: `{ alt: "A", width: 8, ...rest }` -> `alt="A" width={8} {...rest}`. */
+function propsAsAttrs(structure, code, [a, b]) {
+  const text = code.slice(a, b);
+  if (/^(?:null|undefined|void 0)$/.test(text)) return "";
+  if (!(structure[a] === "{" && closingBracket(structure, a) === b - 1)) return `{...${text}}`;
+  const attrs = [];
+  for (const range of topLevelParts(structure, a + 1, b - 1)) {
+    const [s, e] = trimRange(code, range);
+    const entry = code.slice(s, e);
+    if (entry.startsWith("...")) {
+      attrs.push(`{${entry}}`);
+      continue;
+    }
+    // the key ends at the first top-level `:` (a string key keeps its quotes in `code`, its contents blank in `structure`)
+    const colon = structure.slice(s, e).search(/:/);
+    if (colon === -1) {
+      const name = /^[\w$-]+/.exec(entry)?.[0];
+      if (name) attrs.push(`${name}={${name}}`); // shorthand `{ alt }` or a method `onClick() {…}`
+      continue;
+    }
+    const key = entry.slice(0, colon).trim().replace(STRING_LITERAL, "$2");
+    if (!/^[\w$-]+$/.test(key)) continue; // a computed key `[name]: …` says nothing about a known attribute
+    const value = entry.slice(colon + 1).trim();
+    const literal = STRING_LITERAL.exec(value);
+    if (literal && literal[1] !== "`" && !value.slice(1, -1).includes(literal[1])) attrs.push(`${key}=${literal[1]}${literal[2]}${literal[1]}`);
+    else attrs.push(`${key}={${value}}`);
+  }
+  return attrs.join(" ");
+}
+
+/**
+ * Every `createElement(type, props, ...children)` call with at least a type and a props argument (a string tag or a
+ * component identifier; props an object literal, `null` or an expression read as a spread), as the tag records
+ * findTags returns: { name, attrs, start, end, line, selfClosing, inner, call: true }. `attrs` is the props object
+ * written as JSX attributes; `inner` is the children written as markup (a string child is text, a nested call a
+ * tag, anything else `{…}`), so the rules that read a tag's content read it the same way.
+ */
+export function findElementCalls(structure, code, lineOf) {
+  const calls = new Map();
+  for (const m of structure.matchAll(CREATE_ELEMENT)) {
+    if (m[1] && DOM_RECEIVER.test(m[1])) continue;
+    const open = m.index + m[0].length - 1;
+    const close = closingBracket(structure, open);
+    if (close === -1) continue;
+    const args = topLevelParts(structure, open + 1, close).map((range) => trimRange(code, range));
+    if (args.length < 2) continue;
+    const typeText = code.slice(...args[0]);
+    const name = STRING_LITERAL.exec(typeText)?.[2] ?? (/^[A-Za-z_$][\w$]*(?:\.[\w$]+)*$/.test(typeText) ? typeText : null);
+    if (!name || !/^[A-Za-z][\w.:-]*$/.test(name)) continue;
+    calls.set(m.index, { name, attrs: propsAsAttrs(structure, code, args[1]), start: m.index, end: close, line: lineOf(m.index), selfClosing: args.length === 2, children: args.slice(2), call: true });
+  }
+  const byStart = [...calls.values()];
+  const render = (call, depth = 0) =>
+    call.children
+      .map(([a, b]) => {
+        const text = code.slice(a, b);
+        const nested = byStart.find((other) => other.start >= a && other.start < b && other.end === b - 1);
+        if (nested && depth < 50) return `<${nested.name}${nested.attrs ? ` ${nested.attrs}` : ""}>${render(nested, depth + 1)}</${nested.name}>`;
+        const literal = STRING_LITERAL.exec(text);
+        return literal && literal[1] !== "`" ? literal[2] : `{${text.replace(/[{}]/g, " ")}}`;
+      })
+      .join("");
+  for (const call of byStart) call.inner = render(call);
+  return byStart;
+}
+
+// --- class expressions -------------------------------------------------------------------------
+
+const CLASS_ATTR = /(?<![\w$-])(?:className|class)\s*=\s*/g;
+const CLASS_PROP = /(?<![\w$-])["']?className["']?\s*:\s*/g;
+const CLASS_CALL = /(?<![\w$.])(?:cn|clsx|classnames|classNames|cx|twMerge|twJoin|cva)\s*\(/g;
+
+/** End (exclusive) of an object-literal value that starts at `from`: the first top-level `,` or the unmatched closer. */
+function valueEnd(structure, from) {
+  const stack = [];
+  for (let i = from; i < structure.length; i++) {
+    const ch = structure[i];
+    if (CLOSERS[ch]) stack.push(CLOSERS[ch]);
+    else if (stack.length > 0 && ch === stack[stack.length - 1]) stack.pop();
+    else if (stack.length === 0 && (ch === "," || ch === ")" || ch === "]" || ch === "}")) return i;
+  }
+  return structure.length;
+}
+
+/**
+ * The class expressions of a markup file: [[start, end)] spans that hold the classes of one element — a
+ * `className=`/`class=` value (`"…"`, `'…'`, `` `…` `` or `{…}`), a `className: …` entry of a props object (createElement)
+ * and a `cn()` / `clsx()` / `classnames()` / `cx()` / `twMerge()` / `cva()` call, whatever lines it spans. Outermost
+ * spans only: a `cn()` inside `className={…}` is the same expression.
+ */
+export function classScopes(structure) {
+  const spans = [];
+  for (const m of structure.matchAll(CLASS_ATTR)) {
+    const at = m.index + m[0].length;
+    const ch = structure[at];
+    let end = -1;
+    if (ch === "{") end = closingBracket(structure, at);
+    else if (ch === '"' || ch === "'" || ch === "`") end = structure.indexOf(ch, at + 1);
+    if (end !== -1) spans.push([at, end + 1]);
+  }
+  for (const m of structure.matchAll(CLASS_PROP)) {
+    const at = m.index + m[0].length;
+    spans.push([at, valueEnd(structure, at)]);
+  }
+  for (const m of structure.matchAll(CLASS_CALL)) {
+    const end = closingBracket(structure, m.index + m[0].length - 1);
+    if (end !== -1) spans.push([m.index, end + 1]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const outer = [];
+  for (const span of spans) if (!outer.some(([a, b]) => span[0] >= a && span[1] <= b)) outer.push(span);
+  return outer;
+}
+
+/** The class expression around `index` ([start, end)), or null. */
+export const scopeAt = (scopes, index) => scopes.find(([a, b]) => index >= a && index < b) ?? null;
+
+/** The markup between a tag and its closing `</name>` (structure view), or null when it never closes; a createElement call gives its rendered children. */
+export function tagInner(structure, tag) {
+  if (tag.call) return tag.inner;
+  const close = structure.indexOf(`</${tag.name}>`, tag.end);
+  return close === -1 ? null : structure.slice(tag.end + 1, close);
 }
 
 /** `alt="…"`, `alt={…}` and the Svelte shorthand `{alt}` (which is `alt={alt}`). */

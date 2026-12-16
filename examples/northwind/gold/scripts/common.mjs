@@ -46,6 +46,8 @@ export const DEFAULT_SETTINGS = {
     installCommand: null,
     readyPath: "/",
     readyTimeoutMs: 60000,
+    loadTimeoutMs: 60000,
+    loginPath: null,
     settleMs: 500,
     ready: { text: null, selector: null },
   },
@@ -478,6 +480,14 @@ export function loadManifest(root) {
     if (item.frozen !== undefined && typeof item.frozen !== "boolean") {
       throw new ConfigError(`manifest ${where}.frozen must be true or false in ${shown}`);
     }
+    // mask: live regions diff ignores (a clock, a counter): CSS selectors or { x, y, width, height } in page pixels
+    if (item.mask !== undefined) {
+      if (!Array.isArray(item.mask)) throw new ConfigError(`manifest ${where}.mask must be an array of CSS selectors or { x, y, width, height } regions in ${shown}`);
+      item.mask.forEach((entry, n) => {
+        const region = isPlainObject(entry) && ["x", "y", "width", "height"].every((k) => Number.isFinite(entry[k]) && entry[k] >= 0) && entry.width > 0 && entry.height > 0;
+        if (!(typeof entry === "string" && entry.trim()) && !region) throw new ConfigError(`manifest ${where}.mask[${n}] must be a CSS selector or { x, y, width, height } (got ${show(entry)}) in ${shown}`);
+      });
+    }
   });
   const endpoints = list("endpoints", (item, where) => {
     need(item, "id", where);
@@ -522,6 +532,7 @@ function deepMerge(base, extra, trail, warnings, file) {
 const NULLABLE_STRINGS = new Set([
   ".app.startCommand",
   ".app.installCommand",
+  ".app.loginPath",
   ".app.ready.text",
   ".app.ready.selector",
   ".capture.themeAttribute",
@@ -567,6 +578,7 @@ function validateSettings(settings, file) {
   walk(settings, DEFAULT_SETTINGS, "");
   const s = settings;
   if (!Number.isInteger(s.attempts.max) || s.attempts.max < 0) throw bad("attempts.max", "an integer >= 0", s.attempts.max);
+  if (!Number.isInteger(s.app.loadTimeoutMs) || s.app.loadTimeoutMs <= 0) throw bad("app.loadTimeoutMs", "a positive integer (milliseconds)", s.app.loadTimeoutMs);
   for (const v of s.capture.viewports) {
     if (!Number.isInteger(v.width) || v.width <= 0) throw bad("capture.viewports.width", "a positive integer", v.width);
     if (!Number.isInteger(v.height) || v.height <= 0) throw bad("capture.viewports.height", "a positive integer", v.height);
@@ -593,6 +605,23 @@ function validateSettings(settings, file) {
     if (value !== null && typeof value !== "string") throw bad(`app.ready.${key}`, "a string or null", value);
   }
   for (const [rule, value] of Object.entries(s.slop.rules)) parseRuleOverride(rule, value, file);
+}
+
+/**
+ * The page-load timeout of the browser scripts (diff capture, a11y): `--load-timeout-ms` (flag) wins over
+ * $GOLDBERRY_LOAD_TIMEOUT_MS, which wins over settings.app.loadTimeoutMs (default 60000). -> { ms, from }.
+ * ab.mjs hands it to agent-browser as AGENT_BROWSER_DEFAULT_TIMEOUT (its own action limit, 25 s by default).
+ */
+export function resolveLoadTimeout(settings, flagValue, env = process.env) {
+  const parse = (value, where) => {
+    const ms = Number(value);
+    if (!/^\d+$/.test(String(value).trim()) || !Number.isInteger(ms) || ms <= 0) throw new ConfigError(`${where} must be a whole number of milliseconds above 0 (got ${show(value)})`);
+    return ms;
+  };
+  if (flagValue !== undefined) return { ms: parse(flagValue, "--load-timeout-ms"), from: "--load-timeout-ms" };
+  if (env.GOLDBERRY_LOAD_TIMEOUT_MS !== undefined && env.GOLDBERRY_LOAD_TIMEOUT_MS !== "") return { ms: parse(env.GOLDBERRY_LOAD_TIMEOUT_MS, "GOLDBERRY_LOAD_TIMEOUT_MS"), from: "GOLDBERRY_LOAD_TIMEOUT_MS" };
+  const ms = settings.app.loadTimeoutMs;
+  return { ms, from: ms === DEFAULT_SETTINGS.app.loadTimeoutMs ? "default" : "settings.app.loadTimeoutMs" };
 }
 
 /**

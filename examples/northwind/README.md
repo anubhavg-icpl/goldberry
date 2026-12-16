@@ -130,7 +130,7 @@ loop lp-20261215-114115-385b8ac1 frame 1/3 state=idle
 run 20261215-114115-919a -> gold/runs/20261215-114115-919a
 ▸ a11y: <node> <project>/gold/scripts/a11y.mjs --base <BASE>
 app ready at http://localhost:4173/ (pid 740319)
-a11y: 20261215-114115-919a pages=12 violations=5 errors=5 warns=0
+a11y: 20261215-114115-919a pages=12 violations=5 errors=5 warns=0 unreachable=0
 check: 20261215-114115-919a karat=17 errors=7 warns=0 parked=0
 stage check: 1 (7 errors)
 app ready at http://localhost:3100/ (pid 740759)
