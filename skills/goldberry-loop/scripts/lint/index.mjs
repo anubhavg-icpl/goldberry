@@ -145,6 +145,18 @@ export function ruleOverrides(settings) {
   return entries;
 }
 
+/**
+ * Project waivers: every `slop.rules` override that turns a rule off or lowers it AND records a reason, in RULES order:
+ * [{ rule, severity, default, reason, by, review, message: "waived by project: <reason>", definition }].
+ * `definition` is the rule at its declared severity, so the caller can count what an `off` waiver hides. An override
+ * without a reason is not a waiver (trace.override-without-reason reports it).
+ */
+export function projectWaivers(settings) {
+  return ruleOverrides(settings)
+    .filter((o) => o.lowered && o.reason !== null && !o.setting)
+    .map((o) => ({ rule: o.rule, severity: o.severity, default: o.default, reason: o.reason, by: o.by, review: o.review, message: `waived by project: ${o.reason}`, definition: RULES.find((rule) => rule.id === o.rule) }));
+}
+
 /** The rules in force: `slop.rules` overrides (string or object form, full or short id), emoji allowed via slop.allowEmoji, raw-color only with a tokens file. */
 export function activeRules(settings) {
   const overrides = settings.slop.rules;

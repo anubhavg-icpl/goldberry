@@ -1754,6 +1754,42 @@ await test("check.mjs: exit 0 on a clean project; check.json shape; the machine 
   assert.equal(readJson(root, `gold/runs/${runId}/pipeline.json`).status, "open");
 });
 
+// Regression (UEC run 2026-12-15): slop.bounce-easing and slop.slow-ui-animation contradict a project's own DESIGN.md.
+// A slop.rules override with a reason is a project waiver: the slop check lists it as "waived by project: <reason>"
+// with the number of findings it hides (off) or lowers (warn), and each lowered finding says so.
+await test("check.mjs: a slop.rules override with a reason is reported as 'waived by project: <reason>' (off: counted, not reported; lowered: findings carry the waiver)", () => {
+  const manifest = structuredClone(PROJECT_MANIFEST);
+  manifest.settings.slop = {
+    rules: {
+      "slop.bounce-easing": { severity: "off", reason: "DESIGN.md motion: the brand spring overshoots on purpose", by: "Design" },
+      "slop.heading-skip": { severity: "warn", reason: "legacy pages keep their h3 until the 2027 rewrite" },
+      "slop.glow": "off",
+    },
+  };
+  const files = {
+    ...CLEAN_GOLD,
+    "src/Spring.tsx": 'export const Spring = () => <div style={{ transitionTimingFunction: "cubic-bezier(0.68, -0.55, 0.27, 1.55)" }}>x</div>;\n',
+    "src/Legacy.tsx": "export const Legacy = () => (\n  <main>\n    <h1>Invoices</h1>\n    <h3>Overdue</h3>\n  </main>\n);\n",
+  };
+  const root = makeProject({ manifest, files });
+  const r = checkIn(root, ["--only", "slop"]);
+  assert.equal(r.status, EXIT.OK, r.stderr);
+  const slop = checkJson(root, runIdOf(r)).checks.find((c) => c.id === "slop");
+  assert.deepEqual(
+    slop.waived.map((w) => [w.rule, w.severity, w.default, w.findings, w.message]),
+    [
+      ["slop.heading-skip", "warn", "error", 1, "waived by project: legacy pages keep their h3 until the 2027 rewrite"],
+      ["slop.bounce-easing", "off", "warn", 1, "waived by project: DESIGN.md motion: the brand spring overshoots on purpose"],
+    ],
+  );
+  assert.match(slop.summary, /2 rule\(s\) waived by project/);
+  assert.deepEqual(slop.findings.map((f) => `${f.rule}:${f.severity}:${f.waived ?? ""}`), ["slop.heading-skip:warn:waived by project: legacy pages keep their h3 until the 2027 rewrite"]);
+  assert.match(r.stderr, /slop\.bounce-easing: waived by project: DESIGN\.md motion: the brand spring overshoots on purpose \(1 finding\(s\) not reported\)/);
+  assert.match(r.stderr, /slop\.heading-skip: waived by project: legacy pages keep their h3 until the 2027 rewrite \(1 finding\(s\) lowered from error to warn\)/);
+  // a bare "off" records no reason: it is not a project waiver (trace.override-without-reason reports it)
+  assert.ok(!slop.waived.some((w) => w.rule === "slop.glow"));
+});
+
 await test("check.mjs: exit 1 with a slop finding, --fail-on warn, --only, --level, usage errors exit 2", () => {
   const root = makeProject({ files: { ...CLEAN_GOLD, "src/Hero.tsx": SLOP_FILE, "src/Close.tsx": WARN_FILE } });
   const r = checkIn(root, ["--only", "slop"]);

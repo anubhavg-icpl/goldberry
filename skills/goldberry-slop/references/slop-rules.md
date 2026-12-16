@@ -120,6 +120,14 @@ Only the `+` lines of the change set against `--base` are judged; without `--bas
 
 `severity` is required (`off`, `warn`, `error`); `reason` must be a non-empty string when present; `by` and `review` are optional strings. An invalid entry is a `ConfigError` (exit 2). An override that turns a rule off or lowers it without a reason (bare string or object) is reported as `trace.override-without-reason`, and `report.mjs` lists every rule that is off or lowered: `Rules off: <rule> — <reason or "no reason given">`.
 
+**Project waivers.** An override that turns a rule off or lowers it *and* records a `reason` is a project waiver: the project's own design system decides against the rule (for example a DESIGN.md whose motion tokens overshoot on purpose, against `slop.bounce-easing`, or a 400 ms drawer against `slop.slow-ui-animation`). The slop check reports each waiver as `waived by project: <reason>`:
+
+- `check.json` → the `slop` entry has `waived: [{ rule, severity, default, reason, by, review, findings, message }]`, `message` being `waived by project: <reason>`; its summary ends with `; <n> rule(s) waived by project`.
+- stderr has one line per waiver: `<rule>: waived by project: <reason> (<n> finding(s) not reported)` for `off`, `(<n> finding(s) lowered from <default> to <severity>)` for a lowered rule.
+- A rule that is `off` still runs, only to count what it hides; its findings are not reported, never fail and never deduct. Each finding of a lowered rule carries `waived: "waived by project: <reason>"` and keeps the lowered severity.
+
+The reason is required for a waiver: a bare string (`"slop.glow": "off"`) or an object without `reason` still changes the severity, but it is not reported as waived; `trace.override-without-reason` reports it instead.
+
 ## Adding or raising a rule
 
 - A new rule lands as `warn` in one gold-only MR, with its positive and negative fixtures and its line in this reference.
