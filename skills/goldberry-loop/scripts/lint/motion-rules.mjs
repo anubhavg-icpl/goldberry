@@ -258,26 +258,72 @@ export const scaleZero = {
   },
 };
 
+// a transition that covers box-shadow: named, `all`, or (shorthand) no property at all
+const SHADOW_LAYER = (layer) => {
+  const first = firstWord(layer);
+  return first === "box-shadow" || first === "all" || toMs(first) !== null || /^(?:ease|linear|step|cubic-bezier)/.test(first);
+};
+// Tailwind: `transition-shadow`, `transition-all`, the bare `transition` (its property list includes box-shadow), `transition-[…box-shadow…]`
+const TW_SHADOW_TRANSITION = /(?<![\w-])(?:[\w-]+:)*(transition-shadow|transition-all|transition-\[[^\]]*\bbox-shadow\b[^\]]*\]|transition)(?![\w\[:-])/g;
+// a shadow change on an interaction state: `hover:shadow-lg`, `focus-visible:shadow-md`, `group-hover:shadow`, `data-[state=open]:shadow-none`
+const TW_STATE_SHADOW =
+  /(?<![\w-])(?:[\w-]+:)*(?:hover|focus|focus-visible|focus-within|active|group-hover|group-focus|peer-hover|peer-focus|open|data-\[[^\]]*\]|aria-\[[^\]]*\]):!?shadow(?:-[\w[\]/.#(),%-]+)?(?![\w-])/;
+const STATE_SUFFIX = /(?::(?:hover|focus|focus-visible|focus-within|active)|\.(?:open|is-open|active|show|expanded|selected)|\[data-state=[^\]]*\]|\[aria-[\w-]+=[^\]]*\])+$/;
+const selectorParts = (selector) => selector.split(",").map((part) => part.trim()).filter(Boolean);
+
+/**
+ * slop.animated-shadow: a transition or animation that really animates box-shadow (a repaint on every frame).
+ *   - Tailwind: a class expression (className, a className prop, a cn()/clsx() call) or line with `transition-shadow`,
+ *     `transition-all`, the bare `transition` or `transition-[…box-shadow…]` AND a shadow utility on an interaction
+ *     state (`hover:shadow-*`, `focus-visible:shadow-*`, `active:`, `group-hover:`, `data-[state=…]:`).
+ *   - CSS: `transition`/`transition-property` naming box-shadow or all (or a shorthand with no property) AND a state rule
+ *     of the same selector (`:hover`, `:focus`, `:focus-visible`, `:active`, `.open`, `[data-state=…]`) that sets box-shadow.
+ *   - an `animation` whose `@keyframes` (in the file) declare box-shadow.
+ * Colour, border-radius and focus-ring (`ring-*`) transitions are not shadow animations.
+ */
 export const animatedShadow = {
   id: "slop.animated-shadow",
   severity: "warn",
   fix: "animate transform and opacity only; cross-fade a pseudo-element for a shadow change",
   scan(ctx) {
-    const names = ["transition", "transition-property"];
-    const paintedOf = (d) => layers(d.value).map(firstWord).filter((p) => ["box-shadow", "border-radius", "color"].includes(p));
-    const reported = blockLines(ctx, names, (d) => paintedOf(d).length > 0);
-    ctx.eachCodeLine((line, text) => {
-      if (!reported.has(line) && /\btransition-\[[^\]]*(?<![\w-])(?:box-shadow|border-radius|color)(?![\w-])|\btransition-(?:shadow|colors)\b/.test(text)) ctx.emit(line, "transition of a shadow/colour property");
-    });
-    for (const block of ctx.blocks()) {
-      for (const d of findDecls(block.decls, names)) {
-        const painted = paintedOf(d);
-        if (painted.length > 0) ctx.emit(ctx.lineOf(block.declStart + d.index), `${d.name} animates ${painted.join(", ")}`);
+    if (ctx.kind !== "css") {
+      const scopes = ctx.classScopes();
+      let lineStart = 0;
+      ctx.eachCodeLine((line, text) => {
+        const at = lineStart;
+        lineStart += text.length + 1;
+        for (const m of text.matchAll(TW_SHADOW_TRANSITION)) {
+          const scope = scopes.find(([a, b]) => at + m.index >= a && at + m.index < b);
+          // the bare word `transition` is a class only inside a class expression (prose says it too)
+          if (m[1] === "transition" && !scope) continue;
+          const where = scope ? ctx.code.slice(scope[0], scope[1]) : text;
+          if (TW_STATE_SHADOW.test(where)) ctx.emit(line, `${m[1]} with a shadow change on hover/focus (box-shadow is animated)`);
+        }
+      });
+    }
+    const blocks = ctx.blocks().filter((block) => ![...block.parents, block.selector].some((s) => /^@keyframes\b/.test(s)));
+    const stateShadow = new Set();
+    for (const block of blocks) {
+      if (findDecls(block.decls, ["box-shadow"]).length === 0) continue;
+      for (const part of selectorParts(block.selector)) if (STATE_SUFFIX.test(part)) stateShadow.add(part.replace(STATE_SUFFIX, ""));
+    }
+    for (const block of blocks) {
+      if (!selectorParts(block.selector).some((part) => stateShadow.has(part))) continue;
+      for (const d of findDecls(block.decls, ["transition", "transition-property"])) {
+        const covers = d.name === "transition-property" ? layers(d.value).some((layer) => ["box-shadow", "all"].includes(firstWord(layer))) : layers(d.value).some(SHADOW_LAYER);
+        if (covers) ctx.emit(ctx.lineOf(block.declStart + d.index), `${d.name}: ${d.value.trim().slice(0, 40)} animates box-shadow (a hover/focus rule changes it)`);
+      }
+    }
+    const shadowFrames = new Set(keyframeBlocks(ctx).filter((frame) => findDecls(frame.decls, ["box-shadow"]).length > 0).map((frame) => frame.name));
+    if (shadowFrames.size === 0) return;
+    for (const block of blocks) {
+      for (const d of findDecls(block.decls, ["animation", "animation-name"])) {
+        const name = d.value.split(/[\s,]+/).find((token) => shadowFrames.has(token));
+        if (name) ctx.emit(ctx.lineOf(block.declStart + d.index), `animation ${name} animates box-shadow (@keyframes ${name})`);
       }
     }
   },
 };
-
 const STATE_SELECTOR = /:(?:hover|active|focus|focus-within|focus-visible)\b|\.(?:open|show|is-open|active|visible|opened|expanded|in|collapse)\b|\[data-state=["']?(?:open|open(?:ed)?|visible|active|showing)["']?\]|\[aria-(?:expanded|selected|checked|hidden)=["']?(?:true|false)["']?\]/i;
 const TW_STATE_ANIMATE = /(?<![\w-])(?:hover:|group-hover:|focus:|data-\[state=[^\]]*\]:|aria-\[[^\]]*\]:|open:|active:|group-open:)[\w-]*animate-[\w-]+/;
 

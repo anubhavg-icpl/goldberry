@@ -426,6 +426,57 @@ export function findElementCalls(structure, code, lineOf) {
   return byStart;
 }
 
+// --- class expressions -------------------------------------------------------------------------
+
+const CLASS_ATTR = /(?<![\w$-])(?:className|class)\s*=\s*/g;
+const CLASS_PROP = /(?<![\w$-])["']?className["']?\s*:\s*/g;
+const CLASS_CALL = /(?<![\w$.])(?:cn|clsx|classnames|classNames|cx|twMerge|twJoin|cva)\s*\(/g;
+
+/** End (exclusive) of an object-literal value that starts at `from`: the first top-level `,` or the unmatched closer. */
+function valueEnd(structure, from) {
+  const stack = [];
+  for (let i = from; i < structure.length; i++) {
+    const ch = structure[i];
+    if (CLOSERS[ch]) stack.push(CLOSERS[ch]);
+    else if (stack.length > 0 && ch === stack[stack.length - 1]) stack.pop();
+    else if (stack.length === 0 && (ch === "," || ch === ")" || ch === "]" || ch === "}")) return i;
+  }
+  return structure.length;
+}
+
+/**
+ * The class expressions of a markup file: [[start, end)] spans that hold the classes of one element — a
+ * `className=`/`class=` value (`"…"`, `'…'`, `` `…` `` or `{…}`), a `className: …` entry of a props object (createElement)
+ * and a `cn()` / `clsx()` / `classnames()` / `cx()` / `twMerge()` / `cva()` call, whatever lines it spans. Outermost
+ * spans only: a `cn()` inside `className={…}` is the same expression.
+ */
+export function classScopes(structure) {
+  const spans = [];
+  for (const m of structure.matchAll(CLASS_ATTR)) {
+    const at = m.index + m[0].length;
+    const ch = structure[at];
+    let end = -1;
+    if (ch === "{") end = closingBracket(structure, at);
+    else if (ch === '"' || ch === "'" || ch === "`") end = structure.indexOf(ch, at + 1);
+    if (end !== -1) spans.push([at, end + 1]);
+  }
+  for (const m of structure.matchAll(CLASS_PROP)) {
+    const at = m.index + m[0].length;
+    spans.push([at, valueEnd(structure, at)]);
+  }
+  for (const m of structure.matchAll(CLASS_CALL)) {
+    const end = closingBracket(structure, m.index + m[0].length - 1);
+    if (end !== -1) spans.push([m.index, end + 1]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const outer = [];
+  for (const span of spans) if (!outer.some(([a, b]) => span[0] >= a && span[1] <= b)) outer.push(span);
+  return outer;
+}
+
+/** The class expression around `index` ([start, end)), or null. */
+export const scopeAt = (scopes, index) => scopes.find(([a, b]) => index >= a && index < b) ?? null;
+
 /** The markup between a tag and its closing `</name>` (structure view), or null when it never closes; a createElement call gives its rendered children. */
 export function tagInner(structure, tag) {
   if (tag.call) return tag.inner;

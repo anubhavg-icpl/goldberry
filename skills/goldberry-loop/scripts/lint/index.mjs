@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ConfigError, parseRuleOverride, severityRank } from "../common.mjs";
-import { braceBlocks, findElementCalls, findTags, inRegexLiteral, lineIndexer, tagEnd, tagInner, uiTextSpans, views } from "./util.mjs";
+import { braceBlocks, classScopes, findElementCalls, findTags, inRegexLiteral, lineIndexer, tagEnd, tagInner, uiTextSpans, views } from "./util.mjs";
 import { defaultGradient, gradientText } from "./gradients.mjs";
 import { glassmorphism, glow } from "./effects.mjs";
 import { genericHeading, loremIpsum, placeholderName, vagueError } from "./copy.mjs";
@@ -182,6 +182,7 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
   let blocks = null;
   let uiText = null;
   let calls = null;
+  let scopes = null;
   const findings = [];
   const ctx = {
     kind,
@@ -201,6 +202,10 @@ export function lintText(text, file, settings, rules, tokens = null, env = {}) {
     },
     uiText() {
       return (uiText ??= uiTextSpans(code));
+    },
+    /** The class expressions of a markup file (className values, className props, cn()/clsx() calls): [[start, end)]. */
+    classScopes() {
+      return (scopes ??= kind === "css" ? [] : classScopes(structure));
     },
     /** Opening tags named `name` (a regex source) in document order: JSX/HTML tags and, in markup files, `createElement(name, props, …)` calls. */
     tags(name) {

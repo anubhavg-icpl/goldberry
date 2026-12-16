@@ -881,6 +881,51 @@ await test("lint: the same element in JSX and in createElement(...) / React.crea
   assert.deepEqual(ids("d.ts", 'const img = document.createElement("img");\nimg.src = "/a.png";\n'), []);
 });
 
+// Regression (UEC run 2026-12-15): slop.animated-shadow fired on 289 `transition-colors` and on every transition list
+// that named `color`; 99% false positives. It now fires only on a transition or animation that animates box-shadow.
+await test("slop.animated-shadow: only a transition that covers box-shadow on an element whose hover/focus/active state changes its shadow, or a keyframes animation of box-shadow", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  const rules = activeRules(settings).filter((rule) => rule.id === "slop.animated-shadow");
+  const lines = (file, text) => lintText(text, file, settings, rules, null, { tailwindMajor: 3 }).map((f) => f.line);
+  const flagged = [
+    // Tailwind: an explicit shadow transition, `transition-all` or the bare `transition` (it covers box-shadow), with a state shadow change on the same element
+    ["a.tsx", '<div className="transition-shadow hover:shadow-lg">x</div>\n'],
+    ["a.tsx", '<div className="rounded transition-all duration-150 focus-visible:shadow-md">x</div>\n'],
+    ["a.tsx", '<div className="transition hover:shadow-xl">x</div>\n'],
+    ["a.tsx", '<div className="transition-[box-shadow,transform] group-hover:shadow-md">x</div>\n'],
+    ["a.tsx", '<div\n  className={cn(\n    "transition-shadow",\n    "hover:shadow-lg",\n  )}\n>x</div>\n'],
+    ["a.ts", 'createElement("div", { className: cn("transition-shadow", active && "hover:shadow-lg") }, "x");\n'],
+    // CSS: box-shadow (or all, or no property) in the transition list, and a state rule of the same selector changes box-shadow
+    ["a.css", ".card { transition: box-shadow 200ms; }\n.card:hover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }\n"],
+    ["a.css", ".card { transition: all 150ms ease-out; }\n.card:focus-visible { box-shadow: 0 0 0 2px #000; }\n"],
+    ["a.css", ".card { transition-property: opacity, box-shadow; }\n.card.is-open { box-shadow: none; }\n"],
+    // a keyframes animation of box-shadow always animates it
+    ["a.css", "@keyframes pulse-ring { from { box-shadow: 0 0 0 0 #000; } to { box-shadow: 0 0 0 8px transparent; } }\n.dot { animation: pulse-ring 1s infinite; }\n"],
+  ];
+  for (const [file, text] of flagged) assert.equal(lines(file, text).length, 1, `${file} must flag once: ${text}`);
+  // the line of the finding: the transition (Tailwind: the class; CSS: the declaration; keyframes: the animation)
+  assert.deepEqual(lines("a.tsx", flagged[4][1]), [3]);
+  assert.deepEqual(lines("a.css", flagged[6][1]), [1]);
+  assert.deepEqual(lines("a.css", flagged[9][1]), [2]);
+  const clean = [
+    // the 99%: colour transitions, and shadow transitions on an element whose shadow never changes on a state
+    ["a.tsx", '<a className="text-muted-foreground transition-colors hover:text-foreground">Docs</a>\n'],
+    ["a.tsx", '<div className="shadow-sm transition-colors hover:bg-muted">row</div>\n'],
+    ["a.tsx", '<div className="transition-shadow shadow-md">x</div>\n'],
+    ["a.tsx", '<div className="transition-all hover:bg-muted">x</div>\n'],
+    // a focus ring (ring-*, a box-shadow under the hood) may fade: the shadcn input pattern
+    ["a.tsx", '<input className="transition-[color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50" />\n'],
+    ["a.tsx", '<div className="transition-[border-color,box-shadow] focus-within:ring-2">x</div>\n'],
+    // two elements: the shadow change is on another element than the transition
+    ["a.tsx", '<div className="transition-shadow">\n  <span className="hover:shadow-lg">x</span>\n</div>\n'],
+    ["a.css", ".link { transition: color 150ms, border-radius 150ms; }\n.link:hover { color: red; }\n"],
+    ["a.css", ".card { transition: box-shadow 200ms; }\n.other:hover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }\n"],
+    ["a.css", ".card { transition: opacity 200ms; }\n.card:hover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }\n"],
+    ["a.css", "@keyframes fade { from { opacity: 0; } to { opacity: 1; } }\n.dot { animation: fade 1s; }\n"],
+  ];
+  for (const [file, text] of clean) assert.deepEqual(lines(file, text), [], `${file} must not flag: ${text}`);
+});
+
 await test("lint: QA samples — benign real code fires no error rule (and none of the noisy warn rules); the pinned positives fire on their line", () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   const rules = activeRules(settings);

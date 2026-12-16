@@ -27,6 +27,8 @@ export function Clean({ n, onOpen }) {
       <p className="bg-accent text-fg">x</p>
       <div className="bg-[radial-gradient(circle_at_top,#fff,#eee)]">x</div>
       <p className="bg-gradient-to-r from-emerald-500 to-teal-400">brand</p>
+      <a className="shadow-sm transition-colors hover:text-fg" href="/docs">Pricing</a>
+      <input className="text-base transition-[color,box-shadow] focus-visible:ring-2" aria-label="Search" />
     </main>
   );
 }

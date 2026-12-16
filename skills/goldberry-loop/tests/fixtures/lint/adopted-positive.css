@@ -10,7 +10,7 @@
 .menu.open { animation: pop 200ms; }
 .card { will-change: all; }
 .btn:hover { transform: scale(1.05); }
-.btn { transition: box-shadow 200ms; }
+.btn { transition: box-shadow 200ms; } .btn:hover { box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); }
 .hero { width: 100vw; height: 100vh; }
 .tab { border-left: 4px solid #000; border-radius: 8px; }
 .badge { box-shadow: 4px 4px 0 #000; }
