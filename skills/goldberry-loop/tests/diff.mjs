@@ -26,6 +26,7 @@ import { variantsFor, variantHeaders } from "../scripts/experiments.mjs";
 import { DiffEnvError, joinUrl, startApp, waitUntilReady, withPort, withQuery } from "../scripts/serve.mjs";
 import { prepareCandidate } from "../scripts/baseline.mjs";
 import { captureViewports, runDiff } from "../scripts/diff.mjs";
+import { launch } from "../scripts/ab.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.join(HERE, "..", "scripts");
@@ -1071,6 +1072,89 @@ if (driver.status !== 0) {
       const bad = runCli(r, ["--dry-run"]);
       assert.equal(bad.code, 2);
       assert.match(bad.stderr, /pages\[0\]\.mask\[0\] must be a CSS selector or \{ x, y, width, height \}/);
+    } finally {
+      server.kill();
+      fs.rmSync(r, { recursive: true, force: true });
+      fs.rmSync(site, { recursive: true, force: true });
+    }
+  });
+
+  // Regression (UEC run 2026-12-15): diff captured every page signed out and as every role, whatever page.roles said,
+  // and diffed the login page it was redirected to as if it were the page.
+  await test("integration: roles — a page with roles is captured only as its roles; --roles picks the visitors; a redirect to the login page is an env error (exit 2), not a diff", async () => {
+    // a separate process: runCli blocks this one (spawnSync), so a server in it could not answer
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-diff-roles-site-"));
+    fs.writeFileSync(
+      path.join(site, "server.mjs"),
+      `import http from "node:http";
+const page = (title) => \`<!doctype html><html lang="en"><head><title>\${title}</title></head><body><main><h1>\${title}</h1></main></body></html>\`;
+const server = http.createServer((req, res) => {
+  const { pathname } = new URL(req.url, "http://localhost");
+  const signedIn = /(?:^|;\\s*)auth=ok/.test(req.headers.cookie ?? "");
+  if (pathname === "/session") return res.writeHead(200, { "content-type": "text/html", "set-cookie": "auth=ok; path=/" }).end(page("Session"));
+  if (pathname === "/private" && !signedIn) return res.writeHead(302, { location: "/login?next=%2Fprivate" }).end();
+  const title = { "/": "Home", "/private": "Private", "/login": "Sign in" }[pathname];
+  if (!title) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": "text/html" }).end(page(title));
+});
+server.listen(Number(process.argv[2]), "127.0.0.1");
+`,
+    );
+    const sitePort = await freePort();
+    const server = spawn(process.execPath, [path.join(site, "server.mjs"), String(sitePort)], { stdio: "ignore" });
+    const url = `http://127.0.0.1:${sitePort}`;
+    await waitUntilReady(`${url}/`, 10000);
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), "goldberry-diff-roles-"));
+    try {
+      fs.mkdirSync(path.join(r, "gold", "auth"), { recursive: true });
+      const ab = await launch({ session: `goldberry-diff-roles-${process.pid}`, cwd: r });
+      try {
+        await ab.open(`${url}/session`);
+        await ab.cookies.save(path.join(r, "gold", "auth", "admin.json"));
+      } finally {
+        await ab.close();
+      }
+      const port = await freePort();
+      writeManifest(r, {
+        candidate: port,
+        baseline: port,
+        viewports: [{ name: "desktop", width: 800, height: 600 }],
+        app: { startCommand: null, baseUrl: url },
+        extra: {
+          roles: [{ id: "admin", storageState: "gold/auth/admin.json" }, { id: "viewer", storageState: "gold/auth/viewer.json" }],
+          pages: [{ id: "home", path: "/" }, { id: "private", path: "/private", roles: ["admin"] }, { id: "open-private", path: "/private" }],
+          endpoints: [],
+          experiments: [],
+        },
+      });
+      const out = runCli(r, ["--base", "roles", "--run-id", "r-roles", "--save-baseline"]);
+      assert.ok(fs.existsSync(path.join(runDir(r, "r-roles"), "capture.json")), out.stderr);
+      const d = readJson(path.join(runDir(r, "r-roles"), "diff.json"));
+      const captured = readJson(path.join(runDir(r, "r-roles"), "capture.json")).pages.map((p) => `${p.page}|${p.role ?? "anonymous"}|${p.status}`);
+      assert.deepEqual(captured.sort(), ["home|admin|ok", "home|anonymous|ok", "open-private|admin|ok", "open-private|anonymous|login-redirect", "private|admin|ok"].sort());
+      assert.deepEqual(d.envErrors.map((e) => `${e.page}|${e.visitor}|${e.kind}`), ["open-private|anonymous|login-redirect"]);
+      assert.match(d.envErrors[0].message, /redirected to login \(http:\/\/127\.0\.0\.1:\d+\/login\?next=%2Fprivate\)/);
+      assert.ok(!d.findings.some((f) => f.page === "open-private" && f.role === null && f.rule !== "diff.no-baseline"), "a redirected capture is not diffed");
+      assert.equal(out.code, 2, "a page that could not be captured makes the diff incomplete: exit 2");
+      assert.match(out.stderr, /role "viewer" has no storageState file/);
+
+      // --roles admin: anonymous is not captured at all
+      const admin = runCli(r, ["--baseline", "gold/baselines/roles", "--run-id", "r-roles-admin", "--roles", "admin"]);
+      assert.equal(admin.code, 0, admin.stderr);
+      const adminPages = readJson(path.join(runDir(r, "r-roles-admin"), "capture.json")).pages;
+      assert.deepEqual([...new Set(adminPages.map((p) => p.role))], ["admin"]);
+      assert.ok(readJson(path.join(runDir(r, "r-roles-admin"), "diff.json")).pages.every((p) => p.status === "unchanged"));
+      const bad = runCli(r, ["--baseline", "gold/baselines/roles", "--roles", "root"]);
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /--roles: unknown role "root" \(known: anonymous, admin, viewer\)/);
+      // a page whose role has no state file: not captured, an env error (never a signed-out capture)
+      const viewer = runCli(r, ["--baseline", "gold/baselines/roles", "--run-id", "r-roles-viewer", "--roles", "viewer"]);
+      assert.equal(viewer.code, 2);
+      const vd = readJson(path.join(runDir(r, "r-roles-viewer"), "diff.json"));
+      assert.deepEqual(vd.pages, []);
+      assert.deepEqual(vd.envErrors.map((e) => `${e.page}|${e.visitor}|${e.kind}`), ["home|viewer|no-auth-state", "open-private|viewer|no-auth-state"]);
+      const dry = runCli(r, ["--dry-run", "--baseline", "gold/baselines/roles"]);
+      assert.match(dry.stdout + dry.stderr, /private: admin/);
     } finally {
       server.kill();
       fs.rmSync(r, { recursive: true, force: true });

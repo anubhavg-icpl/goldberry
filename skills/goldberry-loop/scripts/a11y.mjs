@@ -59,11 +59,14 @@ import {
   fail,
   failingAt,
   finding,
+  isLoginRedirect,
   loadManifest,
   log,
   newRunId,
   openRun,
+  pageVisitors,
   parseArgs,
+  parseRolesFlag,
   printFindings,
   resolveExperiments,
   resolveLoadTimeout,
@@ -88,8 +91,6 @@ const NAV_ATTEMPTS = 3;
 const NAV_BACKOFF_MS = 500;
 /** The stage stops as "app down" only when this many first visits of a run all fail with APP_DOWN and nothing loaded. */
 const APP_DOWN_VISITS = 3;
-/** A login page when settings.app.loginPath is null: a path segment login, log-in, signin or sign-in (an extension such as .html allowed). */
-const LOGIN_PATH = /(?:^|\/)(?:login|log-in|signin|sign-in)(?:\.[a-z0-9]+)?(?:\/|$)/i;
 /** Navigation errors that mean "the app is down", not "this page is broken". */
 const APP_DOWN = /ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_UNREACHABLE|ERR_CONNECTION_TIMED_OUT|ERR_INTERNET_DISCONNECTED/;
 /** Errors of the `a11y` command that mean the vendored axe cannot run here. */
@@ -132,12 +133,7 @@ function stateUrl(baseUrl, pagePath, state) {
 function buildPlan(root, manifest, experiments, rolesValue) {
   const { settings, roles, pages } = manifest;
   const known = [ANONYMOUS, ...roles.map((role) => role.id)];
-  const chosen = rolesValue === undefined ? null : String(rolesValue).split(",").map((id) => id.trim()).filter(Boolean);
-  if (chosen) {
-    const unknown = chosen.find((id) => !known.includes(id));
-    if (unknown || chosen.length === 0) throw new ConfigError(`--roles: unknown role "${unknown ?? ""}" (known: ${known.join(", ")})`);
-  }
-  const wanted = (id) => chosen === null || chosen.includes(id);
+  const chosen = parseRolesFlag(rolesValue, roles);
   const viewports = settings.capture.viewports;
   if (viewports.length === 0) throw new ConfigError("settings.capture.viewports must list at least one viewport");
   const themeAttribute = settings.capture.themeAttribute;
@@ -155,10 +151,8 @@ function buildPlan(root, manifest, experiments, rolesValue) {
   const visits = [];
   for (const page of pages) {
     // a page with roles is an authenticated page: only its roles see it; a page without roles is public
-    const authenticated = Array.isArray(page.roles) && page.roles.length > 0;
-    const candidates = (authenticated ? page.roles : [ANONYMOUS, ...withState.keys()]).filter(wanted);
-    const visitorIds = [...new Set(candidates.filter((id) => id === ANONYMOUS || withState.has(id)))];
-    const missing = [...new Set(candidates.filter((id) => id !== ANONYMOUS && !withState.has(id)))].map((id) => ({ id, storageState: roles.find((role) => role.id === id)?.storageState ?? null }));
+    const { visitors: visitorIds, missing: missingIds } = pageVisitors(page, [...withState.keys()], chosen);
+    const missing = missingIds.map((id) => ({ id, storageState: roles.find((role) => role.id === id)?.storageState ?? null }));
     for (const id of visitorIds) if (!visitors.has(id)) visitors.set(id, { id, role: withState.get(id) ?? null });
     for (const state of statesOf(page)) {
       visits.push({ page, state, visitId: visitIdOf(page, state), visitorIds, missing, url: stateUrl(settings.app.baseUrl, page.path, state) });
@@ -288,25 +282,6 @@ const PREPARE_JS = `(() => {
 const prepareScript = (themeAttribute, theme, dismiss) =>
   PREPARE_JS.replace("__DISMISS__", JSON.stringify(dismiss ?? [])).replace("__ATTRIBUTE__", JSON.stringify(themeAttribute)).replace("__THEME__", JSON.stringify(theme));
 
-/** Path of a URL ("" when it does not parse). */
-const pathOf = (url) => {
-  try {
-    return new URL(url).pathname;
-  } catch {
-    return "";
-  }
-};
-
-/** True when `finalUrl` is the login page and `requested` is not (settings.app.loginPath, else LOGIN_PATH). */
-function isLoginRedirect(requested, finalUrl, loginPath = null) {
-  const isLogin = (url) => {
-    const p = pathOf(url);
-    if (!p) return false;
-    if (loginPath) return p.replace(/\/+$/, "") === String(loginPath).replace(/\/+$/, "");
-    return LOGIN_PATH.test(p);
-  };
-  return Boolean(finalUrl) && isLogin(finalUrl) && !isLogin(requested);
-}
 
 /** Opens with up to NAV_ATTEMPTS tries: -> { nav, attempts }; `nav.error` is set when every try failed. */
 async function openWithRetry(client, url) {

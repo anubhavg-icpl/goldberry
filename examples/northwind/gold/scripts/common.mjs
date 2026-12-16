@@ -76,6 +76,8 @@ export const DEFAULT_SETTINGS = {
   },
   slop: {
     include: ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"],
+    // linted only when the file renders markup with a React-style createElement(type, props) call
+    includeWithElementCalls: ["**/*.ts", "**/*.mts", "**/*.js", "**/*.mjs"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/build/**", "gold/**"],
     tokensFile: null,
     allowEmoji: false,
@@ -1303,3 +1305,59 @@ export const git = {
     return spawnSync("git", ["worktree", "remove", "--force", dir], { cwd: root, encoding: "utf8" }).status === 0;
   },
 };
+
+// ---------------------------------------------------------------------------
+// Visitors (a11y and diff): who sees a page, and the login page
+// ---------------------------------------------------------------------------
+
+/** A login page when settings.app.loginPath is null: a path segment login, log-in, signin or sign-in (an extension such as .html allowed). */
+const LOGIN_PATH = /(?:^|\/)(?:login|log-in|signin|sign-in)(?:\.[a-z0-9]+)?(?:\/|$)/i;
+
+const urlPath = (url) => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+};
+
+/** True when `finalUrl` is the login page and `requested` is not (settings.app.loginPath, else a login path segment). */
+export function isLoginRedirect(requested, finalUrl, loginPath = null) {
+  const isLogin = (url) => {
+    const p = urlPath(url);
+    if (!p) return false;
+    if (loginPath) return p.replace(/\/+$/, "") === String(loginPath).replace(/\/+$/, "");
+    return LOGIN_PATH.test(p);
+  };
+  return Boolean(finalUrl) && isLogin(finalUrl) && !isLogin(requested);
+}
+
+/**
+ * `--roles a,b` -> the chosen visitor ids, or null when the flag is absent (every visitor).
+ * `anonymous` and the manifest role ids are known; anything else is a ConfigError.
+ */
+export function parseRolesFlag(value, roles) {
+  if (value === undefined) return null;
+  const known = ["anonymous", ...roles.map((role) => role.id)];
+  const chosen = String(value).split(",").map((id) => id.trim()).filter(Boolean);
+  const unknown = chosen.find((id) => !known.includes(id));
+  if (unknown || chosen.length === 0) throw new ConfigError(`--roles: unknown role "${unknown ?? ""}" (known: ${known.join(", ")})`);
+  return chosen;
+}
+
+/**
+ * Who sees a page: a page with `roles` only those roles (never signed out), a page without them
+ * `anonymous` and every role in `withState`; `chosen` (parseRolesFlag) keeps only the ids it names
+ * (a role it names that has no state file is `missing` on a public page too).
+ * -> { visitors: id[] with a state file (or anonymous), missing: role ids of the page without one }
+ */
+export function pageVisitors(page, withState, chosen = null) {
+  const wanted = (id) => chosen === null || chosen.includes(id);
+  const authenticated = Array.isArray(page.roles) && page.roles.length > 0;
+  // a public page: signed out and every role with a state file; a role named in --roles is asked for explicitly, so its missing state is reported
+  const candidates = [...new Set((authenticated ? page.roles : ["anonymous", ...withState, ...(chosen ?? [])]).filter(wanted))];
+  return {
+    visitors: candidates.filter((id) => id === "anonymous" || withState.includes(id)),
+    missing: candidates.filter((id) => id !== "anonymous" && !withState.includes(id)),
+  };
+}

@@ -4,7 +4,16 @@
  *
  *   node gold/scripts/diff.mjs [--base REF] [--run-id ID] [--only pages,api] [--pages a,b]
  *     [--baseline DIR] [--save-baseline] [--experiments <flags|all>] [--noise-mask]
- *     [--url URL] [--from-run ID] [--load-timeout-ms MS] [--reset-attempts] [--dry-run]
+ *     [--url URL] [--from-run ID] [--roles a,b] [--load-timeout-ms MS] [--reset-attempts] [--dry-run]
+ *
+ * Visitors (as in a11y and manifest.md): a page with `roles` is captured only as those roles,
+ * never signed out; a page without `roles` signed out and as every role whose storageState file
+ * exists. `--roles a,b` (role ids, `anonymous` included) keeps only those visitors. A role of a
+ * page without its storageState file is not captured (env error "no-auth-state"); a capture that
+ * ends on the login page (settings.app.loginPath, else a login/signin path segment) while it
+ * asked for another page is status "login-redirect", gets no screenshot and is not compared
+ * (env error "login-redirect"). Env errors are listed in diff.json `envErrors`; the diff is then
+ * incomplete and exits 2 whatever it found.
  *
  * Remote mode (--url URL, or settings.app.startCommand null): the site at that URL (else
  * app.baseUrl) is the candidate; nothing is started, built or checked out. The baseline is a
@@ -60,11 +69,14 @@ import {
   fail,
   finding,
   finish,
+  isLoginRedirect,
   loadManifest,
   log,
   matchesGlob,
   openRun,
+  pageVisitors,
   parseArgs,
+  parseRolesFlag,
   resolveExperiments,
   resolveLoadTimeout,
   variantEnvFor,
@@ -100,6 +112,7 @@ const SPEC = {
     experiments: { type: "string", meaning: "flag[,flag] or all: also compare every non-control variant of these experiment flags" },
     "noise-mask": { type: "bool", meaning: "capture the baseline twice and exclude the regions that differ between the two captures" },
     url: { type: "string", meaning: "remote mode: capture the site at this URL as the candidate; never start, build or check out anything (needs --baseline DIR or --save-baseline)" },
+    roles: { type: "string", meaning: "visitor ids to capture as, comma-separated (manifest role ids and anonymous; default every visitor a page allows)" },
     "from-run": { type: "string", meaning: "with --save-baseline: save the candidate capture of this finished run (gold/runs/<id>/) as the baseline; captures nothing" },
     "load-timeout-ms": { type: "string", meaning: "page-load timeout in ms (default $GOLDBERRY_LOAD_TIMEOUT_MS, else settings.app.loadTimeoutMs, else 60000)" },
     "reset-attempts": { type: "bool", meaning: "clear the attempt counter in gold/state.json first (human decision)" },
@@ -149,6 +162,7 @@ export async function main(argv = process.argv.slice(2)) {
       resetAttempts: values["reset-attempts"] === true,
       loadTimeout: values["load-timeout-ms"],
       url: values.url,
+      roles: values.roles,
     });
     if (error) {
       log.error(`environment error: ${error.message}\n  Example: ${EXAMPLE}`);
@@ -206,11 +220,14 @@ function dryRunReport(root, manifest, values) {
   const baseRef = values.base ?? settings.baseline.ref;
   const variants = variantsFor(resolveExperiments(values.experiments, manifest.experiments));
   const selection = selectionOf(manifest, values);
-  const roles = ["anonymous", ...manifest.roles.map((r) => r.id)];
+  const chosen = parseRolesFlag(values.roles, manifest.roles);
+  const withState = rolesOf(root, manifest, chosen, { quiet: true }).filter((r) => r.id).map((r) => r.id);
+  const roles = ["anonymous", ...withState].filter((id) => chosen === null || chosen.includes(id));
+  const visitorsOf = (page) => pageVisitors(page, withState, chosen);
   const viewports = captureViewports(settings);
   const { themes } = settings.capture;
   const captures = (pages) =>
-    pages.reduce((n, page) => n + viewports.length * themes.length * roles.length * (1 + (page.states?.length ?? 0)), 0);
+    pages.reduce((n, page) => n + viewports.length * themes.length * visitorsOf(page).visitors.length * (1 + (page.states?.length ?? 0)), 0);
   const calls = selection.endpoints.length * roles.length;
   const port = (command, p) => command.replaceAll("{port}", String(p));
   const load = resolveLoadTimeout(settings, values["load-timeout-ms"]);
@@ -243,8 +260,13 @@ function dryRunReport(root, manifest, values) {
         `  (settings.app.startCommand; only when nothing listens on ${settings.app.baseUrl})`
       : `  the app must already be running at ${settings.app.baseUrl} (settings.app.startCommand is not set)`,
     "capture plan:",
-    `  control: ${selection.pages.length} page(s) x ${viewports.length} viewport(s) x ${themes.length} theme(s) x ${roles.length} role(s)` +
+    `  control: ${selection.pages.length} page(s) x ${viewports.length} viewport(s) x ${themes.length} theme(s) x their visitors` +
       ` = ${captures(selection.pages)} page captures; ${selection.endpoints.length} endpoint(s) x ${roles.length} role(s) = ${calls} calls`,
+    "visitors:",
+    ...selection.pages.map((page) => {
+      const { visitors, missing } = visitorsOf(page);
+      return `  ${page.id}: ${visitors.join(", ") || "(none)"}${missing.length ? ` (not captured: ${missing.map((id) => `role "${id}" has no storageState file`).join(", ")})` : ""}`;
+    }),
   );
   for (const { experiment, variant, suffix } of variants) {
     lines.push(
@@ -282,6 +304,7 @@ export async function runDiff(opts) {
   const base = opts.base ?? settings.baseline.ref;
   const experiments = resolveExperiments(opts.experiments, manifest.experiments);
   const selection = selectionOf(manifest, opts);
+  const chosen = parseRolesFlag(opts.roles, manifest.roles);
   const run = openRun(root, settings, { runId: opts.runId, base });
   const tracker = AttemptTracker.load(path.join(root, "gold", "state.json"), settings.attempts.max);
   if (opts.resetAttempts === true) tracker.reset();
@@ -296,6 +319,7 @@ export async function runDiff(opts) {
     perf: [],
     experiments: [],
     noiseMask: opts.noiseMask === true,
+    envErrors: [],
     findings: [],
     summary: [],
     parked: [],
@@ -308,15 +332,29 @@ export async function runDiff(opts) {
     run,
     result,
     opts,
-    roles: rolesOf(root, manifest),
+    roles: rolesOf(root, manifest, chosen),
     loadTimeoutMs: resolveLoadTimeout(settings, opts.loadTimeout).ms,
     variants: variantsFor(experiments),
     noise: null,
   };
+  // who sees each page; a page role without its state file is an env error, never a signed-out capture
+  const withState = ctx.roles.filter((r) => r.id).map((r) => r.id);
+  ctx.visitors = new Map(selection.pages.map((page) => [page.id, pageVisitors(page, withState, chosen)]));
+  for (const page of selection.pages) {
+    for (const id of ctx.visitors.get(page.id).missing) {
+      const file = manifest.roles.find((r) => r.id === id)?.storageState;
+      addEnvError(result, { page: page.id, visitor: id, kind: "no-auth-state", side: null, url: null, message: `no signed-in state: role "${id}" has no storageState file${file ? ` at ${file}` : ""} — the page is not captured as "${id}"` });
+    }
+  }
   let exitCode = EXIT.OK;
   let envError = null;
   try {
     exitCode = await diffAll(ctx);
+    // pages that could not be captured: the diff is incomplete, whatever it found
+    if (result.envErrors.length > 0) {
+      log.warn(`not diffed (env errors, not findings): ${result.envErrors.map((e) => `${e.page} as ${e.visitor}: ${e.kind}`).join("; ")}`);
+      exitCode = EXIT.USAGE;
+    }
   } catch (error) {
     if (!(error instanceof DiffEnvError)) throw error;
     // the environment broke: diff.json still says why, attempts are not counted
@@ -327,6 +365,16 @@ export async function runDiff(opts) {
   result.checks = result.summary.filter((row) => row.counts.error + row.counts.warn + row.counts.info + row.counts.changes > 0).map(summaryRow);
   const code = finish(run, { exitCode, artifact: "diff.json", data: result, tracker, sources: ["diff", "exp"], failOn: "error" });
   return envError ? { exitCode: code, result, run, error: envError } : { exitCode: code, result, run };
+}
+
+/** One env error per page, visitor, kind and side (viewports and themes are listed in `contexts`). */
+function addEnvError(result, entry, context = null) {
+  const known = result.envErrors.find((e) => e.page === entry.page && e.visitor === entry.visitor && e.kind === entry.kind && e.side === entry.side);
+  if (known) {
+    if (context && !known.contexts.includes(context)) known.contexts.push(context);
+    return;
+  }
+  result.envErrors.push({ ...entry, contexts: context ? [context] : [] });
 }
 
 /** Control pass, then one pass per experiment variant; returns the exit code before parking. */
@@ -484,13 +532,14 @@ function selectionOf(manifest, values) {
 }
 
 /** Anonymous + every role whose storageState file exists. */
-function rolesOf(root, manifest) {
-  const roles = [{ id: null, storageState: null }];
+function rolesOf(root, manifest, chosen = null, { quiet = false } = {}) {
+  const wanted = (id) => chosen === null || chosen.includes(id);
+  const roles = wanted("anonymous") ? [{ id: null, storageState: null }] : [];
   for (const role of manifest.roles) {
-    if (!role.storageState) continue;
+    if (!role.storageState || !wanted(role.id)) continue;
     const file = path.resolve(root, role.storageState);
     if (!fs.existsSync(file)) {
-      log.warn(`role "${role.id}": storageState ${role.storageState} does not exist, the role is skipped`);
+      if (!quiet) log.warn(`role "${role.id}" has no storageState file at ${role.storageState}: its pages are not captured as "${role.id}"`);
       continue;
     }
     roles.push({ id: role.id, storageState: file });
@@ -523,12 +572,14 @@ export function captureViewports(settings) {
 }
 
 /** Every page x viewport x theme x role x state combination of a selection. */
-function pageCombos(selection, settings, roles) {
+function pageCombos(selection, settings, roles, visitors = null) {
   const combos = [];
   for (const page of selection.pages) {
+    const seenBy = visitors?.get(page.id)?.visitors;
     for (const viewport of captureViewports(settings)) {
       for (const theme of settings.capture.themes) {
         for (const role of roles) {
+          if (seenBy && !seenBy.includes(role.id ?? "anonymous")) continue;
           for (const state of [null, ...(page.states ?? [])]) combos.push({ page, viewport, theme, role, state });
         }
       }
@@ -595,8 +646,10 @@ async function captureTarget({ ctx, name, url, outDir, roles, variant, perf }) {
   log.step(`capturing ${name} from ${url}${variant ? ` (variant ${variant.experiment.flag}:${variant.variant})` : ""}`);
   for (const role of roles) {
     if (selection.pages.length === 0) break;
+    const combos = pageCombos(selection, settings, [role], ctx.visitors);
+    if (combos.length === 0) continue;
     await withBrowser(ctx, `${name}-${role.id ?? "anon"}`, role.storageState, async (ab) => {
-      for (const combo of pageCombos(selection, settings, [role])) {
+      for (const combo of combos) {
         record.pages.push(await capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCase: name === "candidate" && settings.diff.worstCase === true }));
       }
     });
@@ -702,6 +755,14 @@ async function capturePage({ ab, ctx, url, outDir, combo, variant, perf, worstCa
       record.errors.push(nav.error);
     } else {
       await ab.settle(settings.app.settleMs);
+      // a client-side redirect happens after load: the URL is read once the page settled
+      const finalUrl = (await ab.eval("location.href").catch(() => null)) || nav.finalUrl;
+      if (isLoginRedirect(target, finalUrl, settings.app.loginPath)) {
+        record.status = "login-redirect";
+        record.finalUrl = finalUrl;
+        log.warn(`${name} ${target}: redirected to login (${finalUrl}) — not captured`);
+        return record;
+      }
       // performance is read before any of our own DOM changes (theme, dismiss, overlay)
       const perfRaw = perf ? parsePerf(await ab.eval(PERF_JS)) : null;
       if (settings.capture.themeAttribute) {
@@ -842,7 +903,7 @@ async function captureNoise({ ctx, url, base, roles }) {
   const masks = {};
   for (const role of roles) {
     await withBrowser(ctx, `baseline-noise-${role.id ?? "anon"}`, role.storageState, async (ab) => {
-      for (const combo of pageCombos(selection, settings, [role])) {
+      for (const combo of pageCombos(selection, settings, [role], ctx.visitors)) {
         const second = await capturePage({ ab, ctx, url, outDir, combo, variant: null, perf: null });
         record.pages.push(second);
         const first = base.pages.find((c) => pageKey(c) === pageKey(second));
@@ -1315,6 +1376,21 @@ function comparePages({ ctx, pass, variant, base, cand }) {
     pages.push(page);
     row.status = page.status;
 
+    // 0. redirected to the login page (either side): an env error, never compared
+    const redirected = [c, b].find((x) => x?.status === "login-redirect");
+    if (redirected) {
+      page.status = "login-redirect";
+      row.status = "login-redirect";
+      const side = redirected === c ? "candidate" : "baseline";
+      const visitor = c.role ?? "anonymous";
+      const fix = c.role ? `refresh the storageState file of role "${c.role}" (sign in again and save the state)` : "capture the page as a role that can see it (manifest page roles)";
+      addEnvError(
+        ctx.result,
+        { page: c.page + suffix, visitor, kind: "login-redirect", side, url: redirected.url, finalUrl: redirected.finalUrl, message: `redirected to login (${redirected.finalUrl}): the ${visitor} visitor is not signed in on the ${side} — ${fix}` },
+        combo,
+      );
+      continue;
+    }
     // 1. broken: the candidate failed to load or reported errors; a broken page never passes
     if (c.status === "error" || c.status === "broken") {
       page.status = c.status;
